@@ -1052,7 +1052,7 @@
     /* 4. SCENE */
     const cv = $('c');
     const R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
-    R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.15; R.outputEncoding = THREE.sRGBEncoding;
+    R.setPixelRatio(Math.min(devicePixelRatio, 1.5)); R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.15; R.outputEncoding = THREE.sRGBEncoding;
     R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
     const scene = new THREE.Scene(); scene.background = new THREE.Color(0xf2efe9); scene.fog = new THREE.Fog(0xf2efe9, 24, 52);
     const cam = new THREE.PerspectiveCamera(65, 1, .1, 90);
@@ -2291,7 +2291,7 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, refl.rgb, fresnel * 0.3);`)
     let miniR = null, miniScene = null, miniCam = null, miniCurrentMesh = null, miniSpinning = true, miniDrag = null;
     function initMini3DViewer() {
       const pcv = $('prodCanvas'); if (!pcv || miniR) return;
-      miniR = new THREE.WebGLRenderer({ canvas: pcv, alpha: true, antialias: true }); miniR.setPixelRatio(Math.min(devicePixelRatio, 2)); miniR.setSize(210, 210, false);
+      miniR = new THREE.WebGLRenderer({ canvas: pcv, alpha: true, antialias: true, powerPreference: 'high-performance' }); miniR.setPixelRatio(Math.min(devicePixelRatio, 1.5)); miniR.setSize(210, 210, false);
       miniR.toneMapping = THREE.ACESFilmicToneMapping; miniR.toneMappingExposure = 1.25;
       miniScene = new THREE.Scene(); miniCam = new THREE.PerspectiveCamera(42, 1, .1, 15); miniCam.position.set(0, .15, 1.05);
       const amb = new THREE.AmbientLight(0xffffff, .95), sunLight = new THREE.DirectionalLight(0xfffaea, .85); sunLight.position.set(2, 4, 3);

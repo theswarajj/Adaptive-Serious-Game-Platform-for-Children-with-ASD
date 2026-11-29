@@ -1,9 +1,21 @@
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useState, useEffect, useRef } from 'react'
 import { useAuthStore } from '../store/authStore'
+import { useSensoryStore } from '../store/sensoryStore'
 import { getGameById, LEVEL_INFO } from '../data/games'
 import EvaluationGameCard, { EvaluationGameStats } from '../components/EvaluationGameCard'
 import GameIntroOutro from '../components/GameIntroOutro'
+import NutmegMascot from '../components/NutmegMascot'
+import SquirrelGuideCompanion from '../components/SquirrelGuideCompanion'
+import {
+  playTapSound,
+  playBubblePop,
+  playSuccessChime,
+  playQuestStepSound,
+  playStreakBonus,
+  playGameLaunchSound,
+  playFilterSelectSound,
+} from '../utils/soundFx'
 import {
   apiLaunchGame,
   apiStopGame,
@@ -52,9 +64,13 @@ export default function GameLaunch() {
   const [isListeningMic, setIsListeningMic] = useState<boolean>(false)
   const [assignments, setAssignments] = useState<any[]>([])
   const [isAssignmentLoaded, setIsAssignmentLoaded] = useState(false)
+  const [clickRipples, setClickRipples] = useState<{ id: number; xPct: number; yPct: number }[]>([])
+  const [scorePopKey, setScorePopKey] = useState(0)
+  const { soundEnabled } = useSensoryStore()
   const playerContainerRef = useRef<HTMLDivElement>(null)
   const lastSpokenRef = useRef<string>('')
   const lastScoreRef = useRef<number>(0)
+  const lastStreakRef = useRef<number>(0)
   const lastSentSpeechRef = useRef<string>('')
   const speechTimeoutRef = useRef<number | null>(null)
   const interimDebounceRef = useRef<number | null>(null)
@@ -91,54 +107,50 @@ export default function GameLaunch() {
     }
   }
 
-  // Auditory Guidance & Celebratory Chimes for Emotion Mirror
+  // Auditory Guidance & Celebratory Chimes across all streamed games
   useEffect(() => {
-    if (gameState !== 'playing' || !game || game.id !== 'emotion-mirror' || isMuted) return
+    if (gameState !== 'playing' || !game) return
 
-    const targetEmotion = (evaluationStats as any)?.target_emotion
-    if (targetEmotion && targetEmotion !== lastSpokenRef.current) {
-      lastSpokenRef.current = targetEmotion
-      const prompts: Record<string, string> = {
-        Happy: 'Show me your biggest, brightest smile!',
-        Surprised: 'Whoa! Show me your most surprised face!',
-        Sad: 'Can you make a gentle sad face?',
-        Angry: 'Grrr! Show me an angry face!',
-      }
-      const prompt = prompts[targetEmotion] || `Can you make a ${targetEmotion} face?`
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-        const utterance = new SpeechSynthesisUtterance(prompt)
-        utterance.rate = 1.05
-        utterance.pitch = 1.15
-        window.speechSynthesis.speak(utterance)
+    if (game.id === 'emotion-mirror' && !isMuted && soundEnabled) {
+      const targetEmotion = (evaluationStats as any)?.target_emotion
+      if (targetEmotion && targetEmotion !== lastSpokenRef.current) {
+        lastSpokenRef.current = targetEmotion
+        const prompts: Record<string, string> = {
+          Happy: 'Show me your biggest, brightest smile!',
+          Surprised: 'Whoa! Show me your most surprised face!',
+          Sad: 'Can you make a gentle sad face?',
+          Angry: 'Grrr! Show me an angry face!',
+        }
+        const prompt = prompts[targetEmotion] || `Can you make a ${targetEmotion} face?`
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel()
+          const utterance = new SpeechSynthesisUtterance(prompt)
+          utterance.rate = 1.05
+          utterance.pitch = 1.15
+          window.speechSynthesis.speak(utterance)
+        }
       }
     }
 
-    if (streamStats.score > lastScoreRef.current && lastScoreRef.current > 0) {
-      try {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
-        if (AudioCtx) {
-          const ctx = new AudioCtx()
-          const notes = [523.25, 659.25, 783.99, 1046.50]
-          notes.forEach((freq, idx) => {
-            const osc = ctx.createOscillator()
-            const gain = ctx.createGain()
-            osc.type = 'sine'
-            osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.08)
-            gain.gain.setValueAtTime(0.18, ctx.currentTime + idx * 0.08)
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.08 + 0.25)
-            osc.connect(gain)
-            gain.connect(ctx.destination)
-            osc.start(ctx.currentTime + idx * 0.08)
-            osc.stop(ctx.currentTime + idx * 0.08 + 0.28)
-          })
+    if (streamStats.score > lastScoreRef.current) {
+      setScorePopKey((k) => k + 1)
+      if (!isMuted && soundEnabled) {
+        if (streamStats.streak >= 3 && streamStats.streak > lastStreakRef.current && streamStats.streak % 3 === 0) {
+          playStreakBonus()
+        } else if (game.id === 'bubble-hunt') {
+          playBubblePop()
+        } else if (game.level >= 3 || game.id === 'pattern-trail') {
+          playQuestStepSound()
+        } else {
+          playSuccessChime()
         }
-      } catch {}
+      }
     }
     lastScoreRef.current = streamStats.score
-  }, [evaluationStats, streamStats.score, gameState, game, isMuted])
+    lastStreakRef.current = streamStats.streak
+  }, [evaluationStats, streamStats.score, streamStats.streak, gameState, game, isMuted, soundEnabled])
 
-  // Periodic poll of stream stats while playing in-browser
+  // High-frequency poll of stream stats while playing in-browser (350ms for snappy HUD & chimes)
   useEffect(() => {
     if (gameState !== 'playing' || playMode !== 'stream' || !game || game.id === 'shopping-adventure' || game.id === 'community-travel-simulator' || game.id === 'school-day-simulator') {
       return
@@ -160,10 +172,10 @@ export default function GameLaunch() {
       } catch {
         // Stream not polling or backend busy
       }
-    }, 1500)
+    }, 350)
 
     return () => clearInterval(interval)
-  }, [gameState, playMode, game, childId])
+  }, [gameState, playMode, game, effectiveChildId])
 
   // Listen for Shopping Adventure, Community Travel & School Day postMessage events from embedded 3D iframes
   useEffect(() => {
@@ -448,6 +460,7 @@ export default function GameLaunch() {
   }
 
   const handleStartInBrowser = () => {
+    playGameLaunchSound(game.level)
     setLaunchError(null)
     setPlayMode('stream')
     setStage('intro')
@@ -455,6 +468,7 @@ export default function GameLaunch() {
   }
 
   const handleStartExternal = async () => {
+    playTapSound()
     setLaunchError(null)
     setPlayMode('external')
     try {
@@ -533,14 +547,24 @@ export default function GameLaunch() {
     const rect = e.currentTarget.getBoundingClientRect()
     const xPct = (e.clientX - rect.left) / rect.width
     const yPct = (e.clientY - rect.top) / rect.height
+    if (!isMuted && soundEnabled) {
+      playTapSound()
+    }
+    const rippleId = Date.now() + Math.random()
+    setClickRipples((prev) => [...prev.slice(-4), { id: rippleId, xPct: xPct * 100, yPct: yPct * 100 }])
+    setTimeout(() => {
+      setClickRipples((prev) => prev.filter((r) => r.id !== rippleId))
+    }, 480)
     apiGameClick(game.id, effectiveChildId, xPct, yPct)
       .then((res) => {
         if (res.stats) {
-          setStreamStats({
-            score: res.stats.score || streamStats.score,
-            streak: res.stats.streak || streamStats.streak,
-            status: res.stats.status,
-          })
+          setStreamStats((prev) => ({
+            score: res.stats.score ?? prev.score,
+            streak: res.stats.streak ?? prev.streak,
+            status: res.stats.status ?? prev.status,
+            fps: res.stats.fps ?? prev.fps,
+            resolution: res.stats.resolution ?? prev.resolution,
+          }))
         }
       })
       .catch(() => {})
@@ -586,18 +610,28 @@ export default function GameLaunch() {
           </div>
           <div className="flex items-center gap-3">
             <button
-              onClick={() => setIsPaused(true)}
-              className="btn-fun btn-fun-sm bg-teal-800 hover:bg-teal-700 text-teal-200 border border-teal-500/50 shadow flex items-center gap-1.5 cursor-pointer"
+              onClick={() => {
+                playTapSound()
+                setIsPaused(true)
+              }}
+              className="btn-3d btn-3d-teal text-xs px-3.5 py-2 text-white flex items-center gap-1.5 cursor-pointer"
               title="Take a sensory pause"
             >
               <span>☕</span>
               <span>Take a Break</span>
             </button>
-            <button onClick={handleFinish} className="btn-fun btn-fun-sm bg-[var(--color-success)] text-white shadow-lg">
+            <button
+              onClick={() => {
+                playTapSound()
+                handleFinish()
+              }}
+              className="btn-3d btn-3d-green text-xs px-4 py-2 text-white cursor-pointer"
+            >
               ✅ I'm Done!
             </button>
             <button
               onClick={async () => {
+                playTapSound()
                 try { await apiStopGame(game.id, effectiveChildId) } catch {}
                 if (role === 'teacher') {
                   navigate('/teacher')
@@ -605,7 +639,7 @@ export default function GameLaunch() {
                   setGameState('launch')
                 }
               }}
-              className="btn-fun btn-fun-sm bg-rose-500 text-white shadow font-bold cursor-pointer"
+              className="btn-3d btn-3d-rose text-xs px-3.5 py-2 text-white font-bold cursor-pointer"
               title="Exit Game"
             >
               ✕ {role === 'teacher' ? 'Exit Test' : 'Exit'}
@@ -657,14 +691,21 @@ export default function GameLaunch() {
               </p>
               <div className="flex flex-col sm:flex-row gap-3 pt-2">
                 <button
-                  onClick={() => setIsPaused(false)}
-                  className="btn-fun btn-fun-md flex-1 bg-gradient-to-r from-teal-500 to-emerald-500 text-white font-extrabold shadow-lg cursor-pointer"
+                  onClick={() => {
+                    playTapSound()
+                    setIsPaused(false)
+                  }}
+                  className="btn-3d btn-3d-teal flex-1 py-3 text-sm text-white font-extrabold cursor-pointer"
                 >
                   ▶ Ready to Play!
                 </button>
                 <button
-                  onClick={() => { setIsPaused(false); handleFinish(); }}
-                  className="btn-fun btn-fun-md flex-1 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-xs cursor-pointer"
+                  onClick={() => {
+                    playTapSound()
+                    setIsPaused(false)
+                    handleFinish()
+                  }}
+                  className="btn-3d btn-3d-amber flex-1 py-3 text-amber-950 font-bold text-xs cursor-pointer"
                 >
                   ⭐ Save & Finish
                 </button>
@@ -699,7 +740,10 @@ export default function GameLaunch() {
 
           {/* Real-time Game HUD */}
           <div className="flex items-center gap-2.5">
-            <div className="flex items-center gap-2 bg-emerald-950/80 border-2 border-emerald-400/50 px-3.5 py-1.5 rounded-2xl text-emerald-300 font-bold text-sm shadow-md">
+            <div
+              key={scorePopKey}
+              className="flex items-center gap-2 bg-emerald-950/90 border-2 border-emerald-400/60 px-3.5 py-1.5 rounded-2xl text-emerald-300 font-bold text-sm shadow-md animate-bounceIn"
+            >
               <span className="text-lg">⭐</span>
               <span>Score:</span>
               <span className="text-white text-base font-extrabold">{streamStats.score}</span>
@@ -719,19 +763,23 @@ export default function GameLaunch() {
 
           {/* Action Buttons */}
           <div className="flex items-center gap-2">
-            {game.id === 'emotion-mirror' && (
-              <button
-                onClick={() => setIsMuted(m => !m)}
-                className={`btn-3d text-xs px-3.5 py-2 ${
-                  isMuted ? 'btn-3d-slate text-slate-400' : 'btn-3d-blue text-sky-100'
-                }`}
-                title={isMuted ? 'Unmute voice prompts' : 'Mute voice prompts'}
-              >
-                <span>{isMuted ? '🔇 Muted' : '🔊 Voice ON'}</span>
-              </button>
-            )}
             <button
-              onClick={handleReload}
+              onClick={() => {
+                playFilterSelectSound()
+                setIsMuted(m => !m)
+              }}
+              className={`btn-3d text-xs px-3.5 py-2 ${
+                isMuted ? 'btn-3d-slate text-slate-400' : 'btn-3d-blue text-sky-100'
+              }`}
+              title={isMuted ? 'Unmute game sounds & voice' : 'Mute game sounds & voice'}
+            >
+              <span>{isMuted ? '🔇 Muted' : '🔊 SFX ON'}</span>
+            </button>
+            <button
+              onClick={() => {
+                playFilterSelectSound()
+                handleReload()
+              }}
               disabled={isReloading}
               className="btn-3d btn-3d-amber text-xs px-3.5 py-2 text-amber-950 flex items-center gap-1.5"
               title="Reload game engine and camera"
@@ -740,14 +788,20 @@ export default function GameLaunch() {
               <span>{isReloading ? 'Reloading...' : 'Reload'}</span>
             </button>
             <button
-              onClick={() => setViewMode(v => v === 'fill' ? 'fit' : 'fill')}
+              onClick={() => {
+                playFilterSelectSound()
+                setViewMode(v => v === 'fill' ? 'fit' : 'fill')
+              }}
               className="btn-3d btn-3d-slate text-xs px-3.5 py-2 text-slate-700 flex items-center gap-1.5"
               title="Toggle Fit or Fill screen size"
             >
               <span>{viewMode === 'fill' ? '📺 Fit (16:9)' : '🔲 Fill Screen'}</span>
             </button>
             <button
-              onClick={() => setIsPaused(true)}
+              onClick={() => {
+                playTapSound()
+                setIsPaused(true)
+              }}
               className="btn-3d btn-3d-teal text-xs px-3.5 py-2 text-white flex items-center gap-1.5"
               title="Take a sensory pause"
             >
@@ -755,14 +809,20 @@ export default function GameLaunch() {
               <span>Take a Break</span>
             </button>
             <button
-              onClick={toggleFullscreen}
+              onClick={() => {
+                playFilterSelectSound()
+                toggleFullscreen()
+              }}
               className="btn-3d btn-3d-slate text-xs px-3 py-2 text-slate-700 flex items-center gap-1.5"
               title="Toggle Fullscreen"
             >
               <span>{isFullscreen ? '✕ Normal' : '⛶ Fullscreen'}</span>
             </button>
             <button
-              onClick={handleFinish}
+              onClick={() => {
+                playTapSound()
+                handleFinish()
+              }}
               className="btn-3d btn-3d-green text-sm px-5 py-2 text-white flex items-center gap-1.5"
             >
               <span>✅</span>
@@ -770,6 +830,7 @@ export default function GameLaunch() {
             </button>
             <button
               onClick={async () => {
+                playTapSound()
                 try { await apiStopGame(game.id, effectiveChildId) } catch {}
                 if (role === 'teacher') {
                   navigate('/teacher')
@@ -824,6 +885,18 @@ export default function GameLaunch() {
                 viewMode === 'fill' ? 'object-cover' : 'object-contain'
               }`}
             />
+
+            {/* Tactile Click Ripple Feedback Overlays */}
+            {clickRipples.map((r) => (
+              <div
+                key={r.id}
+                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-20"
+                style={{ left: `${r.xPct}%`, top: `${r.yPct}%` }}
+              >
+                <span className="block w-14 h-14 rounded-full border-4 border-amber-300 bg-emerald-400/30 animate-ping" />
+                <span className="absolute inset-3 rounded-full bg-white/80 shadow-lg" />
+              </div>
+            ))}
 
             {/* Connecting / Loading Feedback Overlay */}
             {!isStreamLoaded && stage === 'active' && (
@@ -961,14 +1034,21 @@ export default function GameLaunch() {
               </p>
               <div className="flex flex-col sm:flex-row gap-3 pt-2">
                 <button
-                  onClick={() => setIsPaused(false)}
-                  className="btn-fun btn-fun-md flex-1 bg-gradient-to-r from-teal-500 to-emerald-500 text-white font-extrabold shadow-lg cursor-pointer"
+                  onClick={() => {
+                    playTapSound()
+                    setIsPaused(false)
+                  }}
+                  className="btn-3d btn-3d-teal flex-1 py-3 text-sm text-white font-extrabold cursor-pointer"
                 >
                   ▶ Ready to Play!
                 </button>
                 <button
-                  onClick={() => { setIsPaused(false); handleFinish(); }}
-                  className="btn-fun btn-fun-md flex-1 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-xs cursor-pointer"
+                  onClick={() => {
+                    playTapSound()
+                    setIsPaused(false)
+                    handleFinish()
+                  }}
+                  className="btn-3d btn-3d-amber flex-1 py-3 text-amber-950 font-bold text-xs cursor-pointer"
                 >
                   ⭐ Save & Finish
                 </button>
@@ -984,7 +1064,7 @@ export default function GameLaunch() {
   if (gameState === 'playing' && playMode === 'external') {
     return (
       <div className="min-h-screen bg-playground flex items-center justify-center p-6">
-        <div className="fun-card-flat p-10 text-center max-w-lg animate-fadeInUp">
+        <div className="duo-card p-10 text-center max-w-lg animate-fadeInUp">
           <div className="w-24 h-24 rounded-3xl flex items-center justify-center text-5xl mx-auto mb-6 animate-pulse-ring" style={{background: `linear-gradient(135deg, ${levelInfo.color}30, ${levelInfo.color}15)`}}>
             {game.icon}
           </div>
@@ -1002,16 +1082,16 @@ export default function GameLaunch() {
             Play the game in the other window. When you're done, press <strong>Q</strong> in the game window or click the button below.
           </p>
           <div className="flex flex-col gap-3">
-            <button onClick={handleFinish} className="btn-fun btn-fun-lg bg-[var(--color-success)] text-white shadow-lg">
+            <button onClick={() => { playTapSound(); handleFinish() }} className="btn-3d btn-3d-green py-3.5 text-base text-white cursor-pointer">
               ✅ I'm Done!
             </button>
             <button
-              onClick={() => { setPlayMode('stream'); }}
-              className="btn-fun btn-fun-md bg-ocean text-white shadow"
+              onClick={() => { playTapSound(); setPlayMode('stream') }}
+              className="btn-3d btn-3d-blue py-3 text-sm text-white cursor-pointer"
             >
               📺 Switch to In-Browser Screen
             </button>
-            <Link to="/kid/games" className="text-[var(--color-text-light)] text-sm font-bold hover:text-[var(--color-text)] transition-colors no-underline">
+            <Link to="/kid/games" onClick={() => playTapSound()} className="text-[var(--color-text-light)] text-sm font-bold hover:text-[var(--color-text)] transition-colors no-underline">
               ← Back to Games
             </Link>
           </div>
@@ -1093,24 +1173,27 @@ export default function GameLaunch() {
         )}
 
         {/* Game Header Card */}
-        <div className="fun-card-flat p-10 text-center mb-6 animate-fadeInUp" style={{background: `linear-gradient(135deg, ${levelInfo.color}15, ${levelInfo.color}05)`}}>
-          <div className="w-28 h-28 rounded-3xl flex items-center justify-center text-6xl mx-auto mb-6 bg-white shadow-xl border-3 animate-float" style={{borderColor: levelInfo.color}}>
-            {game.icon}
+        <div className="clay-card-3d p-8 sm:p-10 text-center mb-6 animate-fadeInUp relative overflow-hidden" style={{background: `linear-gradient(135deg, ${levelInfo.color}18, #FFFFFF)`}}>
+          <div className="flex items-center justify-center gap-4 mb-5">
+            <NutmegMascot mood="excited" size="md" />
+            <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center text-6xl bg-white shadow-xl border-4 animate-float" style={{borderColor: levelInfo.color}}>
+              {game.icon}
+            </div>
           </div>
           <div className="flex items-center justify-center gap-2 mb-3">
-            <span className="badge-fun text-white" style={{backgroundColor: levelInfo.color}}>
+            <span className="badge-fun text-white shadow-sm" style={{backgroundColor: levelInfo.color}}>
               Level {game.level}
             </span>
-            <span className="badge-fun bg-gray-100 text-[var(--color-text-light)]">{levelInfo.name}</span>
+            <span className="badge-fun bg-slate-100 text-slate-600">{levelInfo.name}</span>
           </div>
-          <h1 className="text-3xl font-extrabold mb-3 font-[var(--font-fun)]">{game.name}</h1>
-          <p className="text-[var(--color-text-light)] text-sm leading-relaxed max-w-sm mx-auto">{game.description}</p>
+          <h1 className="text-3xl font-black mb-2 font-[var(--font-fun)] text-slate-800">{game.name}</h1>
+          <p className="text-slate-600 text-sm leading-relaxed max-w-sm mx-auto font-medium">{game.description}</p>
         </div>
 
         {/* What You Need */}
-        <div className="fun-card-flat p-6 mb-6 animate-fadeInUp" style={{animationDelay:'0.1s'}}>
-          <h3 className="font-[var(--font-fun)] font-bold text-sm mb-4 text-[var(--color-text-light)] uppercase tracking-wider">
-            📋 What You'll Need
+        <div data-guide="what-needed" className="clay-card-3d p-6 mb-6 animate-fadeInUp" style={{animationDelay:'0.1s'}}>
+          <h3 className="font-[var(--font-fun)] font-black text-xs mb-4 text-slate-500 uppercase tracking-wider">
+            📋 What You&apos;ll Need
           </h3>
           <div className="grid gap-3">
             {game.needs.camera && (
@@ -1142,12 +1225,13 @@ export default function GameLaunch() {
 
         {/* Start Button (In-Browser, Same Screen) */}
         <button
+          data-guide="play-now"
           onClick={handleStartInBrowser}
-          className="btn-fun btn-fun-lg w-full text-white shadow-xl animate-fadeInUp flex items-center justify-center gap-2 mb-3"
-          style={{backgroundColor: levelInfo.color, animationDelay:'0.2s'}}
+          className="btn-3d btn-3d-green w-full py-4 text-lg text-white shadow-xl animate-fadeInUp flex items-center justify-center gap-2 mb-3 cursor-pointer"
+          style={{animationDelay:'0.2s'}}
         >
           <span>▶</span>
-          <span>Play in this Window</span>
+          <span>Play in this Window 🚀</span>
         </button>
 
         {/* Optional External Window Launch */}
@@ -1155,13 +1239,35 @@ export default function GameLaunch() {
           <div className="text-center">
             <button
               onClick={handleStartExternal}
-              className="text-xs font-semibold text-slate-500 hover:text-slate-700 transition-colors py-2"
+              className="text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors py-2 cursor-pointer"
             >
               🖥️ Or play in external desktop window
             </button>
           </div>
         )}
       </div>
+
+      {role !== 'teacher' && (
+        <SquirrelGuideCompanion
+          studentName={(childName || 'friend').split(' ')[0]}
+          guideTargets={[
+            {
+              id: 'play-now',
+              selector: '[data-guide="play-now"]',
+              label: `Start ${game.name}`,
+              message: `Ready to play? Click the green "Play in this Window" button right above!`,
+              icon: game.icon,
+            },
+            {
+              id: 'what-needed',
+              selector: '[data-guide="what-needed"]',
+              label: 'Checklist',
+              message: `Check what tools help with this activity—or tap with your mouse or touchscreen anytime!`,
+              icon: '📋',
+            },
+          ]}
+        />
+      )}
     </div>
   )
 }

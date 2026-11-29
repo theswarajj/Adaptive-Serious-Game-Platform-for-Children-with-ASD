@@ -130,7 +130,7 @@ function drawSteps(){const cur=Math.min(5,S.done.length);$('steps').innerHTML=ST
 let AC;function tone(f,d=.12,ty='sine',v=.07){if(S.mute)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.type=ty;o.frequency.value=f;g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
 const sfx={ok(){tone(660,.1);setTimeout(()=>tone(880,.16),90)},no(){tone(260,.18,'triangle')},chime(){tone(520,.2);setTimeout(()=>tone(390,.3),180)},door(){tone(180,.25,'triangle',.05)}};
 /* ===== Renderer, sky, lights ===== */
-const R=new T.WebGLRenderer({canvas:$('c'),antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.05;R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
+const R=new T.WebGLRenderer({canvas:$('c'),antialias:true,powerPreference:'high-performance'});R.setPixelRatio(Math.min(devicePixelRatio,1.5));R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.05;R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
 const scene=new T.Scene(),cam=new T.PerspectiveCamera(55,1,.1,500);scene.fog=new T.Fog(0xc3d3de,80,260);
 function ctex(w,h,fn,rep){const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d'),w,h);const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;if(rep){t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep[0],rep[1])}return t}
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -141,7 +141,7 @@ const skyT=ctex(512,512,(g,w,h)=>{const gr=g.createLinearGradient(0,0,0,h);gr.ad
 scene.add(new T.Mesh(new T.SphereGeometry(300,32,16),new T.MeshBasicMaterial({map:skyT,side:T.BackSide,fog:false})));
 {const pm=new T.PMREMGenerator(R),es=new T.Scene();es.add(new T.Mesh(new T.SphereGeometry(100,16,8),new T.MeshBasicMaterial({map:skyT,side:T.BackSide})));scene.environment=pm.fromScene(es).texture}
 const hemi=new T.HemisphereLight(0xd5e8ff,0x7a6d54,.55);scene.add(hemi);
-const sun=new T.DirectionalLight(0xffefd5,1.25);sun.castShadow=true;sun.shadow.mapSize.set(4096,4096);Object.assign(sun.shadow.camera,{left:-26,right:26,top:26,bottom:-26,near:1,far:120});sun.shadow.bias=-.0003;sun.shadow.normalBias=.03;sun.shadow.radius=3;scene.add(sun,sun.target);
+const sun=new T.DirectionalLight(0xffefd5,1.25);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-26,right:26,top:26,bottom:-26,near:1,far:120});sun.shadow.bias=-.0003;sun.shadow.normalBias=.03;sun.shadow.radius=3;scene.add(sun,sun.target);
 const mat=(c,r=.6,m=0)=>new T.MeshStandardMaterial({color:c,roughness:r,metalness:m});
 const RG={};function rbG(w,h,d,m){const mn=Math.min(w,h,d);if(mn<.14||m.map||m.transparent||!m.isMeshStandardMaterial)return new T.BoxGeometry(w,h,d);const r=Math.min(.07,mn*.22),k=w+','+h+','+d;if(RG[k])return RG[k];const s=new T.Shape(),a=w/2-r,b=h/2-r;s.moveTo(-a,-b);s.lineTo(a,-b);s.lineTo(a,b);s.lineTo(-a,b);s.closePath();const g=new T.ExtrudeGeometry(s,{depth:d-2*r,bevelEnabled:true,bevelThickness:r,bevelSize:r,bevelSegments:2,curveSegments:1});g.translate(0,0,-(d-2*r)/2);return RG[k]=g}
 function B(w,h,d,m,x,y,z,p){const o=new T.Mesh(rbG(w,h,d,m),m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;(p||scene).add(o);return o}

@@ -3,8 +3,10 @@ FastAPI Backend — Adaptive Multimodal Serious-Game Platform
 Main application entry point.
 """
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse, JSONResponse
+from contextlib import asynccontextmanager
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
@@ -16,7 +18,6 @@ import asyncio
 import json
 import time
 
-from fastapi.responses import StreamingResponse
 from student_model import StudentModel, SKILLS
 from adaptation_engine import AdaptationEngine
 from game_launcher import launch_game, stop_game, get_game_status
@@ -24,12 +25,59 @@ from game_streamer import stream_manager
 from db_schema import init_enhanced_db, seed_demo_data
 from api_platform import router as platform_router
 
-# ─── App Configuration ───────────────────────────────────────────────
+# ─── Telemetry WebSocket Manager ─────────────────────────────────────
+
+class TelemetryConnectionManager:
+    """Manages active WebSocket clients for non-intrusive system telemetry updates."""
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
+
+    async def broadcast(self, payload: Dict[str, Any]):
+        dead: List[WebSocket] = []
+        for ws in self.active_connections:
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(ws)
+
+telemetry_manager = TelemetryConnectionManager()
+
+
+# ─── Application Lifespan & Configuration ────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Unified startup & graceful shutdown lifecycle manager."""
+    init_db()
+    init_enhanced_db()
+    seed_demo_data()
+    yield
+    # Gracefully release camera/audio handles across active sessions on server shutdown
+    try:
+        active_sessions = getattr(stream_manager, "sessions", {})
+        for key in list(active_sessions.keys()):
+            sess = active_sessions.get(key)
+            if sess and hasattr(sess, "stop"):
+                sess.stop()
+    except Exception:
+        pass
+
 
 app = FastAPI(
-    title="Autism Game Platform API",
-    description="Backend for the Adaptive Multimodal Serious-Game Platform",
-    version="1.0.0",
+    title="SkillSpark — Adaptive ASD Serious-Game Platform API",
+    description="Multimodal Computer Vision, Speech Processing, and Q-Learning Backend Architecture",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -40,11 +88,40 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(platform_router)
 
-# Initialize schema and seed data on startup
-init_enhanced_db()
-seed_demo_data()
+@app.middleware("http")
+async def add_process_time_header(request: Request, call_next):
+    """Measure standard REST API response latency while bypassing continuous MJPEG streams."""
+    if request.url.path.endswith("/stream"):
+        return await call_next(request)
+    start_time = time.perf_counter()
+    response = await call_next(request)
+    process_time_ms = round((time.perf_counter() - start_time) * 1000, 2)
+    response.headers["X-Process-Time-Ms"] = str(process_time_ms)
+    return response
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """Consistent structured JSON error envelope for unhandled backend exceptions."""
+    if isinstance(exc, HTTPException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"success": False, "error": exc.detail, "path": request.url.path},
+        )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "success": False,
+            "error": "Internal platform error",
+            "detail": str(exc),
+            "path": request.url.path,
+            "timestamp": datetime.utcnow().isoformat(),
+        },
+    )
+
+
+app.include_router(platform_router)
 
 # ─── Database Setup ──────────────────────────────────────────────────
 
@@ -53,7 +130,7 @@ DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__)
 
 def get_db():
     """Get a database connection."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -322,20 +399,20 @@ GAME_CATALOGUE = [
         "inputModes": ["camera-hand", "choice-select"],
         "needs": {"camera": True, "microphone": False},
         "difficultyScale": ["standard"],
-        "status": "planned",
+        "status": "available",
         "sourcePath": "LEVEL_2/body_says_it.py",
         "version": "1.0.0",
         "icon": "🧍",
     },
     {
         "id": "object-quest", "level": 2, "name": "Object Quest",
-        "description": "See everyday objects and name them out loud. Practice observation and naming skills.",
+        "description": "Hold everyday objects up to the camera, let the AI scan them, and guess what they are!",
         "runtime": "python-launched",
-        "inputModes": ["speech", "keyboard", "choice-select"],
-        "needs": {"camera": False, "microphone": True},
-        "difficultyScale": ["easy", "medium", "hard"],
-        "status": "planned",
-        "sourcePath": "level_3/object_quest.py",
+        "inputModes": ["camera-face", "pointer", "choice-select"],
+        "needs": {"camera": True, "microphone": False},
+        "difficultyScale": ["standard"],
+        "status": "available",
+        "sourcePath": "LEVEL_2/objectquest.py",
         "version": "1.0.0",
         "icon": "🔍",
     },
@@ -459,14 +536,85 @@ LEVEL_INFO = {
 
 # ─── API Routes ───────────────────────────────────────────────────────
 
-@app.on_event("startup")
-def startup():
-    init_db()
-
-
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "version": "1.0.0"}
+    return {"status": "ok", "version": "2.0.0"}
+
+
+@app.get("/api/healthz")
+async def liveness_probe():
+    """Lightweight process liveness probe."""
+    return {"status": "alive", "timestamp": datetime.utcnow().isoformat()}
+
+
+@app.get("/api/readyz")
+def readiness_probe(db=Depends(get_db)):
+    """Deep readiness probe checking SQLite database latency and seeded schema."""
+    t0 = time.perf_counter()
+    try:
+        db.execute("SELECT 1").fetchone()
+        db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        return {
+            "status": "ready",
+            "database": "connected",
+            "db_latency_ms": db_latency_ms,
+            "games_registered": len(GAME_CATALOGUE),
+        }
+    except Exception as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "unhealthy", "database": "error", "detail": str(exc)},
+        )
+
+
+@app.get("/api/system/telemetry")
+def system_telemetry(db=Depends(get_db)):
+    """Live architectural telemetry powering frontend status pills and admin diagnostics."""
+    active_sessions = len(getattr(stream_manager, "sessions", {}))
+    try:
+        stu_row = db.execute("SELECT COUNT(*) FROM students").fetchone()
+        asg_row = db.execute("SELECT COUNT(*) FROM game_assignments WHERE status = 'completed'").fetchone()
+        obs_row = db.execute("SELECT COUNT(*) FROM teacher_observations").fetchone()
+        students_count = stu_row[0] if stu_row else 0
+        completed_quests = asg_row[0] if asg_row else 0
+        observations_count = obs_row[0] if obs_row else 0
+    except Exception:
+        students_count, completed_quests, observations_count = 0, 0, 0
+
+    return {
+        "status": "online",
+        "version": "2.0.0",
+        "total_games": len(GAME_CATALOGUE),
+        "available_games": sum(1 for g in GAME_CATALOGUE if g.get("status") == "available"),
+        "levels_count": len(LEVEL_INFO),
+        "active_stream_sessions": active_sessions,
+        "students_enrolled": students_count,
+        "completed_quests": completed_quests,
+        "observations_logged": observations_count,
+        "ai_engines": {
+            "vision": "MediaPipe + OpenCV + YOLOv8",
+            "speech": "Dual ASR + Whisper + Web Speech",
+            "adaptation": "Tabular Q-Learning + UCB Contextual Bandit",
+        },
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@app.websocket("/ws/telemetry")
+async def websocket_telemetry(websocket: WebSocket):
+    """Real-time non-blocking telemetry channel streaming server status heartbeats."""
+    await telemetry_manager.connect(websocket)
+    try:
+        while True:
+            await websocket.send_json({
+                "type": "heartbeat",
+                "active_streams": len(getattr(stream_manager, "sessions", {})),
+                "games_ready": len(GAME_CATALOGUE),
+                "timestamp": datetime.utcnow().isoformat(),
+            })
+            await asyncio.sleep(5)
+    except (WebSocketDisconnect, Exception):
+        telemetry_manager.disconnect(websocket)
 
 
 @app.get("/api/games")
@@ -773,17 +921,77 @@ class UpdateModelRequest(BaseModel):
 
 @app.post("/api/student-model/{child_id}/update")
 def update_student_model(child_id: str, req: UpdateModelRequest, db=Depends(get_db)):
-    """Update the student model after a session."""
+    """Update student model, train UCB Q-Learning policy, and sync Teacher + Parent AI recommenders."""
     model = _get_student_model(child_id, db)
+    # Capture pre-session skill average & previous difficulty for accurate RL credit assignment
+    rel_before = [
+        model.skills.get(sid, {}).get("estimate", 0.0)
+        for sid, meta in SKILLS.items()
+        if req.game_id in meta["games"]
+    ]
+    pre_avg = sum(rel_before) / max(len(rel_before), 1)
     changes = model.update_from_session(req.game_id, req.metrics, req.difficulty)
     _save_student_model(child_id, model, db)
+
+    # Compute normalized performance & momentum for RL Q-table update
+    perf = model._compute_performance(req.game_id, req.metrics, req.difficulty)
+    rel_after = [
+        model.skills.get(sid, {})
+        for sid, meta in SKILLS.items()
+        if req.game_id in meta["games"]
+    ]
+    post_avg = sum(s.get("estimate", 0.0) for s in rel_after) / max(len(rel_after), 1)
+    avg_momentum = sum(s.get("momentum", 0.0) for s in rel_after) / max(len(rel_after), 1)
+
+    engine = _get_adaptation_engine(child_id, db)
+    prev_dec = db.execute(
+        "SELECT difficulty, chosen_action FROM adaptation_decisions WHERE child_id = ? AND game_id = ? ORDER BY created_at DESC LIMIT 1",
+        (child_id, req.game_id)
+    ).fetchone()
+    prev_diff = prev_dec["difficulty"] if prev_dec else None
+    action_taken = prev_dec["chosen_action"] if prev_dec else None
+    sess_row = db.execute(
+        "SELECT COUNT(*) as cnt FROM game_sessions WHERE child_id = ? AND game_id = ?",
+        (child_id, req.game_id)
+    ).fetchone()
+    sess_count = sess_row["cnt"] if sess_row else 1
+
+    rl_outcome = engine.record_outcome(
+        skill_estimate=pre_avg,
+        difficulty_used=req.difficulty,
+        session_count=sess_count,
+        metrics=req.metrics,
+        performance=perf,
+        next_skill_estimate=post_avg,
+        action_taken=action_taken,
+        previous_difficulty=prev_diff,
+        momentum=avg_momentum,
+    )
+    db.execute(
+        """INSERT INTO adaptation_decisions
+           (id, child_id, game_id, difficulty, input_mode, state_json, chosen_action, source, policy_version, visit_count, reason, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            str(uuid.uuid4()),
+            child_id,
+            req.game_id,
+            req.difficulty,
+            "multimodal",
+            engine.to_json(),
+            rl_outcome["action"],
+            "learned-policy",
+            rl_outcome.get("policy_version", "2.0.0"),
+            rl_outcome.get("total_updates", 1),
+            f"Q-outcome update (reward={rl_outcome.get('reward', 0):.3f}, td_error={rl_outcome.get('td_error', 0):.3f})",
+            "applied",
+        ),
+    )
     db.commit()
 
-    # Sync platform: mark assignment complete, unlock next sequential game, recompute multi-source profile
+    # Sync platform: mark assignment complete, unlock next sequential game, sync Teacher + Parent AI recommenders
     try:
         student_target = "STU-1001" if child_id in ("demo-child", "kid-01", "kid", "alex") else child_id
-        
-        # Check active assignment
+
         cur = db.cursor()
         cur.execute("""
             SELECT id, sequence_order FROM game_assignments
@@ -794,7 +1002,6 @@ def update_student_model(child_id: str, req: UpdateModelRequest, db=Depends(get_
         matching_asg = cur.fetchone()
         if matching_asg:
             cur.execute("UPDATE game_assignments SET status = 'completed' WHERE id = ?", (matching_asg["id"],))
-            # Unlock next sequential activity
             cur.execute("""
                 UPDATE game_assignments
                 SET is_unlocked = 1
@@ -805,14 +1012,17 @@ def update_student_model(child_id: str, req: UpdateModelRequest, db=Depends(get_
 
         from profiler_recommender import compute_and_save_behavioral_profile, generate_ai_recommendation
         compute_and_save_behavioral_profile(student_target, db_conn=db)
-        generate_ai_recommendation(student_target, db_conn=db)
+        generate_ai_recommendation(student_target, db_conn=db, force=True)
     except Exception as e:
         print(f"Platform model sync error: {e}")
 
+    snap = model.get_snapshot()
     return {
         "child_id": child_id,
         "updated_skills": changes,
-        "snapshot": model.get_snapshot()["summary"],
+        "snapshot": snap["summary"],
+        "attention_status": snap["attention_status"],
+        "rl_outcome": rl_outcome,
     }
 
 
@@ -830,31 +1040,37 @@ def get_adaptation_decision(child_id: str, req: AdaptationRequest, db=Depends(ge
     model = _get_student_model(child_id, db)
     engine = _get_adaptation_engine(child_id, db)
     
-    # Get relevant skill estimate (average of skills for this game)
+    # Get relevant skill estimate & trajectory for this game
     relevant_skills = []
+    relevant_mom = []
+    any_distress = False
     for skill_id, meta in SKILLS.items():
         if req.game_id in meta["games"]:
             skill_data = model.skills.get(skill_id, {})
             relevant_skills.append(skill_data.get("estimate", 0.0))
-    
+            relevant_mom.append(skill_data.get("momentum", 0.0))
+            if skill_data.get("trend") == "needs_support":
+                any_distress = True
+
     avg_skill = sum(relevant_skills) / max(len(relevant_skills), 1)
-    session_count = sum(
-        s.get("session_count", 0) for s in model.skills.values()
-        if any(req.game_id in SKILLS.get(sid, {}).get("games", []) for sid in [s.get("id", "")])
-    )
-    
+    avg_mom = sum(relevant_mom) / max(len(relevant_mom), 1)
+    drift = model.detect_attention_drift()
+
     # Get total sessions for this game
     row = db.execute(
         "SELECT COUNT(*) as cnt FROM game_sessions WHERE child_id = ? AND game_id = ?",
         (child_id, req.game_id)
     ).fetchone()
     total_sessions = row["cnt"] if row else 0
-    
+
     decision = engine.decide(
         skill_estimate=avg_skill,
         current_difficulty=req.current_difficulty,
         session_count=total_sessions,
         recent_performance=req.recent_performance,
+        momentum=avg_mom,
+        distress_signal=any_distress,
+        attention_status=drift.get("status", "engaged"),
     )
     
     # Log the decision
@@ -1052,7 +1268,9 @@ async def api_game_stream(game_id: str, child_id: str = "demo-child"):
                            b'Content-Type: image/jpeg\r\n'
                            b'Content-Length: ' + str(content_len).encode() + b'\r\n\r\n' +
                            frame_bytes + b'\r\n')
-                await asyncio.sleep(0.012)
+                    await asyncio.sleep(0.002)
+                else:
+                    await asyncio.sleep(0.005)
         except (asyncio.CancelledError, GeneratorExit):
             pass
         except Exception:

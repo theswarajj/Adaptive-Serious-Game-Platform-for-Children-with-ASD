@@ -757,9 +757,35 @@ def api_get_student_detail(student_id: str):
     student["assignments"] = asg_list
     student["assigned_games"] = asg_list
 
-    # AI Recommendations
+    # AI Recommendations (with parsed bandit breakdown & alternatives)
     cur.execute("SELECT * FROM ai_recommendations WHERE student_id = ? ORDER BY created_at DESC", (student_id,))
-    student["recommendations"] = [dict(r) for r in cur.fetchall()]
+    rec_rows = []
+    for r in cur.fetchall():
+        rd = dict(r)
+        try:
+            rd["alternative_games"] = json.loads(rd["alternative_games_json"]) if rd.get("alternative_games_json") else []
+        except Exception:
+            rd["alternative_games"] = []
+        try:
+            rd["bandit_breakdown"] = json.loads(rd["bandit_breakdown_json"]) if rd.get("bandit_breakdown_json") else {}
+        except Exception:
+            rd["bandit_breakdown"] = {}
+        rec_rows.append(rd)
+    student["recommendations"] = rec_rows
+
+    # Linked Parent Home Recommendations & Attention Diagnostics
+    cur.execute("""
+        SELECT * FROM parent_recommendations
+        WHERE student_id = ? AND status != 'dismissed'
+        ORDER BY teacher_approved DESC, created_at DESC LIMIT 4
+    """, (student_id,))
+    student["parent_recommendations"] = [dict(r) for r in cur.fetchall()]
+    try:
+        from profiler_recommender import compute_and_save_behavioral_profile
+        prof_calc = compute_and_save_behavioral_profile(student_id, db_conn=conn)
+        student["ai_diagnostics"] = prof_calc.get("insights", {})
+    except Exception:
+        student["ai_diagnostics"] = {}
 
     # Game Sessions History
     cur.execute("""
@@ -880,12 +906,12 @@ def api_add_teacher_observation(req: TeacherObservationRequest):
     conn.close()
 
     try:
-        from profiler_recommender import compute_and_save_behavioral_profile
-        compute_and_save_behavioral_profile(req.student_id)
+        from profiler_recommender import generate_ai_recommendation
+        generate_ai_recommendation(req.student_id, force=True)
     except Exception as e:
-        print(f"Auto-update profile error after teacher observation: {e}")
+        print(f"Auto-update AI recommendations error after teacher observation: {e}")
 
-    return {"success": True, "observation_id": obs_id, "message": "Observation saved"}
+    return {"success": True, "observation_id": obs_id, "message": "Observation saved & AI recommendations synced to Teacher & Parent"}
 
 
 # ─── Parent Portal Endpoints ──────────────────────────────────────────
@@ -1038,6 +1064,21 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
         t_note = cur.fetchone()
         ch["latest_teacher_note"] = dict(t_note) if t_note else None
 
+        # Attach Parent Home Recommendations & Notifications
+        cur.execute("""
+            SELECT * FROM parent_recommendations
+            WHERE student_id = ? AND status != 'dismissed'
+            ORDER BY teacher_approved DESC, created_at DESC LIMIT 4
+        """, (ch["id"],))
+        ch["parent_recommendations"] = [dict(pr) for pr in cur.fetchall()]
+
+        cur.execute("""
+            SELECT * FROM notifications
+            WHERE user_id = ?
+            ORDER BY is_read ASC, created_at DESC LIMIT 8
+        """, (p_id,))
+        ch["notifications"] = [dict(nf) for nf in cur.fetchall()]
+
         children.append(ch)
 
     if not children:
@@ -1067,6 +1108,14 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
             """, (ch["id"],))
             t_note = cur.fetchone()
             ch["latest_teacher_note"] = dict(t_note) if t_note else None
+            cur.execute("""
+                SELECT * FROM parent_recommendations
+                WHERE student_id = ? AND status != 'dismissed'
+                ORDER BY teacher_approved DESC, created_at DESC LIMIT 4
+            """, (ch["id"],))
+            ch["parent_recommendations"] = [dict(pr) for pr in cur.fetchall()]
+            cur.execute("SELECT * FROM notifications ORDER BY is_read ASC, created_at DESC LIMIT 6")
+            ch["notifications"] = [dict(nf) for nf in cur.fetchall()]
             children.append(ch)
 
     conn.close()
@@ -1091,12 +1140,25 @@ def api_add_parent_observation(req: ParentObservationRequest):
     conn.close()
 
     try:
-        from profiler_recommender import compute_and_save_behavioral_profile
-        compute_and_save_behavioral_profile(req.student_id)
+        from profiler_recommender import compute_and_save_behavioral_profile, generate_parent_recommendations, create_notification
+        prof = compute_and_save_behavioral_profile(req.student_id)
+        generate_parent_recommendations(req.student_id, profile_data=prof, force=True)
+        # Alert teacher if high sensory sensitivity observed at home
+        if req.sensory_sensitivity and req.sensory_sensitivity >= 4:
+            c2 = get_db_connection()
+            cur2 = c2.cursor()
+            create_notification(
+                cur2, "usr-teacher-01", "sensory_alert",
+                f"Home Sensory Alert ({req.student_id})",
+                f"Parent logged elevated sensory sensitivity ({req.sensory_sensitivity}/5). AI adjusted game pacing.",
+                "/teacher"
+            )
+            c2.commit()
+            c2.close()
     except Exception as e:
         print(f"Auto-update profile error after parent observation: {e}")
 
-    return {"success": True, "observation_id": obs_id, "message": "Home observation saved"}
+    return {"success": True, "observation_id": obs_id, "message": "Home observation saved & personalized AI recommendations refreshed"}
 
 
 @router.post("/parent/feedback")
@@ -1115,12 +1177,23 @@ def api_add_parent_feedback(req: ParentFeedbackRequest):
     conn.close()
 
     try:
-        from profiler_recommender import compute_and_save_behavioral_profile
-        compute_and_save_behavioral_profile(req.student_id)
+        from profiler_recommender import generate_ai_recommendation, create_notification
+        generate_ai_recommendation(req.student_id, force=True)
+        if req.frustration_level and req.frustration_level >= 4:
+            c2 = get_db_connection()
+            cur2 = c2.cursor()
+            create_notification(
+                cur2, "usr-teacher-01", "frustration_alert",
+                f"Game Frustration Flagged ({req.game_id})",
+                f"Parent reported {req.frustration_level}/5 frustration. Contextual Bandit stepped down difficulty recommendation.",
+                "/teacher"
+            )
+            c2.commit()
+            c2.close()
     except Exception as e:
         print(f"Auto-update profile error after parent feedback: {e}")
 
-    return {"success": True, "feedback_id": fb_id, "message": "Feedback submitted"}
+    return {"success": True, "feedback_id": fb_id, "message": "Feedback submitted & adaptive recommendations updated"}
 
 
 # ─── Parent-Teacher Messaging Endpoints ────────────────────────────────
@@ -1445,6 +1518,13 @@ def api_get_recommendations(student_id: Optional[str] = None, status: Optional[s
                 rd["alternative_games"] = []
         else:
             rd["alternative_games"] = []
+        if rd.get("bandit_breakdown_json"):
+            try:
+                rd["bandit_breakdown"] = json.loads(rd["bandit_breakdown_json"])
+            except Exception:
+                rd["bandit_breakdown"] = {}
+        else:
+            rd["bandit_breakdown"] = {}
         recs.append(rd)
     conn.close()
     return recs
@@ -1487,15 +1567,31 @@ def api_approve_recommendation(rec_id: str, req: RecommendationActionRequest):
     prev_asg = cur.fetchone()
     is_unlocked = 1 if (seq_order == 1 or not prev_asg or prev_asg["status"] == "completed") else 0
 
+    final_game_id = req.modified_game_id or rec["recommended_game_id"]
+    final_diff = req.modified_difficulty or rec["difficulty"]
+
     cur.execute("""
         INSERT INTO game_assignments (id, student_id, game_id, sequence_order, difficulty, is_unlocked, assigned_by, status, created_at)
         VALUES (?, ?, ?, ?, ?, ?, 'usr-teacher-01', 'pending', ?)
-    """, (asg_id, rec["student_id"], req.modified_game_id or rec["recommended_game_id"],
-          seq_order, req.modified_difficulty or rec["difficulty"], is_unlocked, now))
+    """, (asg_id, rec["student_id"], final_game_id, seq_order, final_diff, is_unlocked, now))
 
     conn.commit()
+
+    # Sync Teacher-Approved Plan & Notification directly to Parent Portal
+    try:
+        from profiler_recommender import sync_teacher_approval_to_parent
+        sync_teacher_approval_to_parent(
+            student_id=rec["student_id"],
+            game_id=final_game_id,
+            difficulty=final_diff,
+            teacher_notes=req.teacher_notes,
+            db_conn=conn,
+        )
+    except Exception as e:
+        print(f"Parent sync error on teacher approval: {e}")
+
     conn.close()
-    return {"success": True, "message": "Recommendation approved and activity added to student sequence"}
+    return {"success": True, "message": "Recommendation approved, added to student quest path, and synced to Parent Portal"}
 
 
 @router.post("/recommendations/{rec_id}/reject")
@@ -1517,6 +1613,75 @@ def api_reject_recommendation(rec_id: str, req: RecommendationActionRequest):
 
 
 # ─── Individual Student Progress Report Generation ────────────────────
+
+def _build_dynamic_report_recommendations(cur, student_id: str) -> List[Dict[str, Any]]:
+    """Build individualized report recommendations from live AI bandit & parent coach tables."""
+    from profiler_recommender import GAME_DOMAIN_MAP
+
+    recs: List[Dict[str, Any]] = []
+    cur.execute("""
+        SELECT recommended_game_id, difficulty, target_skill, rationale, status
+        FROM ai_recommendations
+        WHERE student_id = ?
+        ORDER BY CASE WHEN status = 'approved' THEN 0 WHEN status = 'pending' THEN 1 ELSE 2 END,
+                 created_at DESC
+        LIMIT 3
+    """, (student_id,))
+    for row in cur.fetchall():
+        r = dict(row)
+        gid = r["recommended_game_id"]
+        gmeta = GAME_DOMAIN_MAP.get(gid, {})
+        st = r.get("status") or "pending"
+        status_label = (
+            "Teacher Approved" if st == "approved"
+            else ("AI Pending Review" if st == "pending" else st.title())
+        )
+        recs.append({
+            "activity": f"{gmeta.get('name', gid)} ({str(r.get('difficulty') or 'easy').title()})",
+            "target": r.get("target_skill") or gmeta.get("domain", "Adaptive Practice"),
+            "status": status_label,
+            "rationale": r.get("rationale") or "",
+            "source": "ai_bandit",
+        })
+
+    cur.execute("""
+        SELECT title, focus_domain, home_activity, status, teacher_approved
+        FROM parent_recommendations
+        WHERE student_id = ?
+        ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END,
+                 teacher_approved DESC,
+                 priority ASC,
+                 created_at DESC
+        LIMIT 3
+    """, (student_id,))
+    for row in cur.fetchall():
+        pr = dict(row)
+        status_label = (
+            "Completed at Home" if pr.get("status") == "completed"
+            else ("Teacher Synced" if pr.get("teacher_approved") else "Home Practice")
+        )
+        recs.append({
+            "activity": f"Home Transfer: {pr['title']}",
+            "target": pr.get("focus_domain") or "Home Generalization",
+            "status": status_label,
+            "rationale": pr.get("home_activity") or "",
+            "source": "parent_coach",
+        })
+
+    if not recs:
+        cur.execute("SELECT growth_areas_json FROM student_behavioral_profiles WHERE student_id = ?", (student_id,))
+        prof = cur.fetchone()
+        growth = json.loads(prof["growth_areas_json"]) if prof and prof["growth_areas_json"] else ["Attention Focus", "Communication & Language"]
+        recs.append({
+            "activity": "Adaptive Guided Session",
+            "target": ", ".join(growth[:2]),
+            "status": "In Progress",
+            "rationale": "Continue scaffolded game sessions and caregiver co-regulation routines to build baseline momentum.",
+            "source": "behavioral_profile",
+        })
+
+    return recs
+
 
 @router.get("/reports/student/{student_id}")
 def api_get_student_report(student_id: str):
@@ -1564,6 +1729,7 @@ def api_get_student_report(student_id: str):
     """, (student_id,))
     s_count, s_duration = cur.fetchone()
 
+    dynamic_recs = _build_dynamic_report_recommendations(cur, student_id)
     conn.close()
 
     report = {
@@ -1592,20 +1758,7 @@ def api_get_student_report(student_id: str):
         "growth_areas": json.loads(profile_data.get("growth_areas_json") or "[]"),
         "teacher_observations_summary": t_obs,
         "parent_observations_summary": p_obs,
-        "recommendations": [
-            {
-                "activity": "My Turn / Your Turn",
-                "target": "Social Turn-Taking & Impulse Control",
-                "status": "Teacher Approved",
-                "rationale": "Reinforce waiting tolerance during red light transitions using visual feedback."
-            },
-            {
-                "activity": "Talk & Build",
-                "target": "Expressive Vocabulary",
-                "status": "In Progress",
-                "rationale": "Encourage multi-word sentences describing character scenes."
-            }
-        ],
+        "recommendations": dynamic_recs,
         "disclaimer": "This progress report is generated for educational and developmental monitoring purposes only. It is not a clinical psychological evaluation or medical diagnosis."
     }
     return report
@@ -1783,10 +1936,13 @@ def api_parent_update_own_password(req: ChangePasswordRequest, authorization: Op
     cur = conn.cursor()
 
     user = get_current_user_optional(authorization)
-    p_id = user["sub"] if user and user.get("role") == "parent" else "parent-user"
+    p_id = user["sub"] if user and user.get("role") == "parent" else "usr-parent-01"
 
     cur.execute("SELECT * FROM users WHERE id = ?", (p_id,))
     parent = cur.fetchone()
+    if not parent:
+        cur.execute("SELECT * FROM users WHERE role = 'parent' LIMIT 1")
+        parent = cur.fetchone()
     if not parent:
         conn.close()
         raise HTTPException(status_code=404, detail="Parent account not found")
@@ -1798,8 +1954,263 @@ def api_parent_update_own_password(req: ChangePasswordRequest, authorization: Op
 
     new_hash = hash_password(req.new_password.strip())
     cur.execute("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?",
-                (new_hash, p_id))
+                (new_hash, parent["id"]))
     conn.commit()
     conn.close()
 
     return {"success": True, "message": "Parent portal password updated successfully"}
+
+
+# ─── Parent AI Coach Recommendations & Unified Notifications ──────────────
+
+def _resolve_user_id(cur, user_id: Optional[str], role: Optional[str], authorization: Optional[str]) -> str:
+    user = get_current_user_optional(authorization)
+    if user and user.get("sub"):
+        if not role or user.get("role") == role:
+            return user["sub"]
+    if user_id:
+        return user_id
+    if role:
+        cur.execute("SELECT id FROM users WHERE role = ? ORDER BY created_at ASC LIMIT 1", (role,))
+        row = cur.fetchone()
+        if row:
+            return row["id"]
+    return "usr-parent-01" if role == "parent" else "usr-teacher-01"
+
+
+@router.get("/parent/recommendations")
+def api_get_parent_recommendations(
+    student_id: Optional[str] = None,
+    parent_id: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+):
+    """Return personalized AI + teacher-synced home recommendations, behavioral insights, and alerts."""
+    from profiler_recommender import compute_and_save_behavioral_profile, generate_parent_recommendations
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    resolved_parent = _resolve_user_id(cur, parent_id, "parent", authorization)
+
+    resolved_student = student_id
+    if not resolved_student:
+        cur.execute("SELECT student_id FROM parent_student_links WHERE parent_id = ? LIMIT 1", (resolved_parent,))
+        link = cur.fetchone()
+        resolved_student = link["student_id"] if link else "STU-1001"
+
+    cur.execute("SELECT id FROM students WHERE id = ?", (resolved_student,))
+    if not cur.fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    cur.execute("""
+        SELECT * FROM parent_recommendations
+        WHERE student_id = ?
+        ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END,
+                 teacher_approved DESC,
+                 priority ASC,
+                 created_at DESC
+        LIMIT 12
+    """, (resolved_student,))
+    recs = [dict(r) for r in cur.fetchall()]
+
+    if not recs:
+        generate_parent_recommendations(resolved_student, db_conn=conn, force=True)
+        cur.execute("""
+            SELECT * FROM parent_recommendations
+            WHERE student_id = ?
+            ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END,
+                     teacher_approved DESC,
+                     priority ASC,
+                     created_at DESC
+            LIMIT 12
+        """, (resolved_student,))
+        recs = [dict(r) for r in cur.fetchall()]
+
+    cur.execute("SELECT * FROM student_behavioral_profiles WHERE student_id = ?", (resolved_student,))
+    prof_row = cur.fetchone()
+    if not prof_row:
+        conn.commit()
+        prof_dict = compute_and_save_behavioral_profile(resolved_student, db_conn=conn)
+        cur.execute("SELECT * FROM student_behavioral_profiles WHERE student_id = ?", (resolved_student,))
+        prof_row = cur.fetchone()
+
+    prof = dict(prof_row) if prof_row else {}
+    cur.execute("""
+        SELECT attention_status, recommended_game_id, difficulty, confidence, status, created_at
+        FROM ai_recommendations
+        WHERE student_id = ?
+        ORDER BY created_at DESC LIMIT 1
+    """, (resolved_student,))
+    latest_ai = cur.fetchone()
+
+    cur.execute("""
+        SELECT * FROM notifications
+        WHERE user_id = ?
+        ORDER BY is_read ASC, created_at DESC
+        LIMIT 20
+    """, (resolved_parent,))
+    notifs = [dict(n) for n in cur.fetchall()]
+    unread_count = sum(1 for n in notifs if not n.get("is_read"))
+
+    conn.commit()
+    conn.close()
+
+    return {
+        "student_id": resolved_student,
+        "parent_id": resolved_parent,
+        "recommendations": recs,
+        "behavioral_insights": {
+            "strengths": json.loads(prof.get("strengths_json") or "[]"),
+            "growth_areas": json.loads(prof.get("growth_areas_json") or "[]"),
+            "confidence_score": prof.get("confidence_score", 0.5),
+            "last_calculated_at": prof.get("last_calculated_at"),
+        },
+        "attention_status": latest_ai["attention_status"] if latest_ai and latest_ai["attention_status"] else "engaged",
+        "latest_ai_recommendation": dict(latest_ai) if latest_ai else None,
+        "notifications": notifs,
+        "unread_count": unread_count,
+    }
+
+
+@router.post("/parent/recommendations/refresh/{student_id}")
+def api_refresh_parent_recommendations(student_id: str):
+    """Force recomputation of behavioral profile and individualized home coach recommendations."""
+    from profiler_recommender import compute_and_save_behavioral_profile, generate_parent_recommendations
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM students WHERE id = ?", (student_id,))
+    if not cur.fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Student not found")
+    conn.close()
+
+    prof = compute_and_save_behavioral_profile(student_id)
+    recs = generate_parent_recommendations(student_id, profile_data=prof, force=True)
+
+    return {
+        "success": True,
+        "student_id": student_id,
+        "recommendations": recs,
+        "behavioral_insights": {
+            "strengths": prof.get("strengths", []),
+            "growth_areas": prof.get("growth_areas", []),
+            "confidence_score": prof.get("confidence_score", 0.5),
+            "attention_status": prof.get("attention_status", "engaged"),
+        },
+    }
+
+
+@router.post("/parent/recommendations/{rec_id}/complete")
+def api_complete_parent_recommendation(rec_id: str):
+    """Mark a home skill-transfer recommendation completed and notify the child's teacher."""
+    from profiler_recommender import compute_and_save_behavioral_profile, create_notification
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute("SELECT * FROM parent_recommendations WHERE id = ?", (rec_id,))
+    rec = cur.fetchone()
+    if not rec:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Parent recommendation not found")
+
+    rec_dict = dict(rec)
+    now_iso = datetime.utcnow().isoformat()
+    cur.execute(
+        "UPDATE parent_recommendations SET status = 'completed', completed_at = ? WHERE id = ?",
+        (now_iso, rec_id),
+    )
+
+    cur.execute("""
+        SELECT s.full_name, c.teacher_id
+        FROM students s
+        LEFT JOIN classes c ON s.class_id = c.id
+        WHERE s.id = ?
+    """, (rec_dict["student_id"],))
+    stu = cur.fetchone()
+    stu_name = stu["full_name"] if stu else rec_dict["student_id"]
+    teacher_id = (stu["teacher_id"] if stu and stu["teacher_id"] else "usr-teacher-01")
+
+    create_notification(
+        cur,
+        teacher_id,
+        "parent_activity_completed",
+        f"Home Activity Completed: {rec_dict['title']}",
+        f"{stu_name}'s caregiver completed the '{rec_dict['title']}' home practice plan ({rec_dict['focus_domain']}).",
+        link=f"student:{rec_dict['student_id']}",
+    )
+
+    conn.commit()
+    compute_and_save_behavioral_profile(rec_dict["student_id"], db_conn=conn)
+    conn.close()
+
+    return {
+        "success": True,
+        "id": rec_id,
+        "student_id": rec_dict["student_id"],
+        "status": "completed",
+        "completed_at": now_iso,
+    }
+
+
+@router.get("/notifications")
+def api_get_notifications(
+    user_id: Optional[str] = None,
+    role: Optional[str] = None,
+    unread_only: bool = False,
+    limit: int = 30,
+    authorization: Optional[str] = Header(None),
+):
+    """Retrieve unread & recent notifications for teacher or parent."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    uid = _resolve_user_id(cur, user_id, role, authorization)
+
+    query = "SELECT * FROM notifications WHERE user_id = ?"
+    params: List[Any] = [uid]
+    if unread_only:
+        query += " AND is_read = 0"
+    query += " ORDER BY is_read ASC, created_at DESC LIMIT ?"
+    params.append(limit)
+
+    cur.execute(query, params)
+    rows = [dict(r) for r in cur.fetchall()]
+
+    cur.execute("SELECT count(*) FROM notifications WHERE user_id = ? AND is_read = 0", (uid,))
+    unread_count = cur.fetchone()[0]
+    conn.close()
+
+    return {
+        "user_id": uid,
+        "notifications": rows,
+        "unread_count": unread_count,
+    }
+
+
+@router.post("/notifications/{notif_id}/read")
+def api_mark_notification_read(notif_id: str):
+    """Mark a single notification as read."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notif_id,))
+    conn.commit()
+    conn.close()
+    return {"success": True, "id": notif_id}
+
+
+@router.post("/notifications/read-all")
+def api_mark_all_notifications_read(
+    user_id: Optional[str] = None,
+    role: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+):
+    """Mark all notifications as read for the active teacher or parent account."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    uid = _resolve_user_id(cur, user_id, role, authorization)
+    cur.execute("UPDATE notifications SET is_read = 1 WHERE user_id = ?", (uid,))
+    conn.commit()
+    conn.close()
+    return {"success": True, "user_id": uid}

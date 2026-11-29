@@ -457,7 +457,7 @@ h1, h2, h3, h4, h5, h6 {
   box-shadow: 0 0 18px rgba(139, 92, 246, 0.35);
 }
 
-/* ─── Duolingo-style Winding Stepping Stone Path ─────────────────── */
+/* ─── Winding Stepping Stone Path ────────────────────────────────── */
 @keyframes duoPulseRing {
   0% {
     transform: scale(0.95);
@@ -501,6 +501,171 @@ h1, h2, h3, h4, h5, h6 {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+}
+
+/* ─── Tactile Die-Cut Gamified System ────────────────────────────── */
+.duo-card {
+  background: #FFFFFF;
+  border: 2.5px solid #E5E7EB;
+  border-bottom-width: 5px;
+  border-radius: 1.5rem;
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.duo-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.1);
+}
+
+.duo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--font-fun);
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  border-radius: 1rem;
+  cursor: pointer;
+  user-select: none;
+  text-decoration: none;
+  transition: transform 0.1s ease-out, box-shadow 0.1s ease-out, filter 0.15s ease;
+  border: none;
+}
+
+.duo-btn:active {
+  transform: translateY(4px);
+  box-shadow: 0 0 0 transparent !important;
+}
+
+.duo-btn-green {
+  background: #58CC02;
+  color: #FFFFFF;
+  box-shadow: 0 4px 0 #58A700;
+}
+.duo-btn-green:hover {
+  background: #61D806;
+}
+
+.duo-btn-blue {
+  background: #1CB0F6;
+  color: #FFFFFF;
+  box-shadow: 0 4px 0 #1899D6;
+}
+.duo-btn-blue:hover {
+  background: #2BC0FF;
+}
+
+.duo-btn-orange {
+  background: #FF9600;
+  color: #FFFFFF;
+  box-shadow: 0 4px 0 #E07B00;
+}
+.duo-btn-orange:hover {
+  background: #FFA41B;
+}
+
+.duo-btn-purple {
+  background: #CE82FF;
+  color: #FFFFFF;
+  box-shadow: 0 4px 0 #A55EEA;
+}
+.duo-btn-purple:hover {
+  background: #D896FF;
+}
+
+.duo-btn-white {
+  background: #FFFFFF;
+  color: #1E293B;
+  border: 2px solid #E2E8F0;
+  box-shadow: 0 4px 0 #CBD5E1;
+}
+.duo-btn-white:hover {
+  background: #F8FAFC;
+}
+
+/* ─── Smooth Sliding Windows & Modern Micro-Interactions ────────── */
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(32px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes float3d {
+  0%, 100% { transform: translateY(0) translateZ(0); }
+  50% { transform: translateY(-5px) translateZ(0); }
+}
+
+@keyframes nutWalkStep {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  25% { transform: translateY(-4px) rotate(1.5deg); }
+  50% { transform: translateY(0) rotate(2deg); }
+  75% { transform: translateY(-4px) rotate(-1.5deg); }
+}
+
+.animate-slideInRight {
+  animation: slideInRight 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.25s ease-out both;
+}
+
+.animate-float3d {
+  animation: float3d 3.4s ease-in-out infinite;
+}
+
+.animate-nut-walk {
+  animation: nutWalkStep 0.65s ease-in-out infinite;
+}
+
+.hover-lift {
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+}
+
+.hover-lift:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 14px 28px -10px rgba(15, 23, 42, 0.12);
+}
+
+.clay-card-3d {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%);
+  border: 2px solid #E2E8F0;
+  border-bottom: 5px solid #CBD5E1;
+  border-radius: 1.75rem;
+  box-shadow: 0 10px 26px -8px rgba(15, 23, 42, 0.08), inset 0 2px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.clay-card-3d:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 32px -10px rgba(15, 23, 42, 0.12), inset 0 2px 0 rgba(255, 255, 255, 0.95);
+}
+
+.clay-stat-card {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
+  border: 2px solid #E2E8F0;
+  border-bottom: 5px solid #CBD5E1;
+  border-radius: 1.35rem;
+  box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.07), inset 0 1px 0 #FFFFFF;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.clay-stat-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 14px 24px -8px rgba(37, 99, 235, 0.14);
+}
+
+.tab-shell-3d {
+  background: #F1F5F9;
+  border: 1.5px solid #E2E8F0;
+  box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.06);
+  border-radius: 1.25rem;
+  padding: 0.35rem;
 }
 
 /* ─── Printable IEP Document Formatting ──────────────────────────── */

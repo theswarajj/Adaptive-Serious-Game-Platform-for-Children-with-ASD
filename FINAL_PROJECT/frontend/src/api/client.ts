@@ -37,9 +37,36 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json()
 }
 
-// ─── Health ──────────────────────────────────────────────────────────
+// ─── Health & Telemetry ──────────────────────────────────────────────
 
-export const apiHealth = () => apiFetch<{ status: string }>('/health')
+export const apiHealth = () => apiFetch<{ status: string; version?: string }>('/health')
+
+export const apiReadiness = () =>
+  apiFetch<{
+    status: string
+    database: string
+    db_latency_ms: number
+    games_registered: number
+  }>('/readyz')
+
+export const apiSystemTelemetry = () =>
+  apiFetch<{
+    status: string
+    version: string
+    total_games: number
+    available_games: number
+    levels_count: number
+    active_stream_sessions: number
+    students_enrolled: number
+    completed_quests: number
+    observations_logged: number
+    ai_engines: {
+      vision: string
+      speech: string
+      adaptation: string
+    }
+    timestamp: string
+  }>('/system/telemetry')
 
 // ─── Games Catalogue ─────────────────────────────────────────────────
 
@@ -358,6 +385,118 @@ export const apiRejectRecommendation = (recId: string, notes?: string) =>
     method: 'POST',
     body: JSON.stringify({ teacher_notes: notes || '' }),
   })
+
+export interface ParentRecommendationItem {
+  id: string
+  student_id: string
+  parent_id?: string | null
+  recommended_game_id?: string | null
+  focus_domain: string
+  title: string
+  home_activity: string
+  sensory_tip?: string | null
+  co_regulation_cue?: string | null
+  rationale: string
+  priority: number
+  source: string
+  teacher_approved: number
+  completed_at?: string | null
+  status: 'active' | 'completed' | string
+  created_at: string
+}
+
+export interface NotificationItem {
+  id: string
+  user_id: string
+  type: string
+  title: string
+  body: string
+  link?: string | null
+  is_read: number
+  created_at: string
+}
+
+export const apiGetParentRecommendations = (studentId?: string, parentId?: string) => {
+  const params = new URLSearchParams()
+  if (studentId) params.append('student_id', studentId)
+  if (parentId) params.append('parent_id', parentId)
+  const qs = params.toString()
+  return apiFetch<{
+    student_id: string
+    parent_id: string
+    recommendations: ParentRecommendationItem[]
+    behavioral_insights: {
+      strengths: string[]
+      growth_areas: string[]
+      confidence_score: number
+      last_calculated_at?: string | null
+    }
+    attention_status: string
+    latest_ai_recommendation?: any
+    notifications: NotificationItem[]
+    unread_count: number
+  }>(`/parent/recommendations${qs ? `?${qs}` : ''}`)
+}
+
+export const apiRefreshParentRecommendations = (studentId: string) =>
+  apiFetch<{
+    success: boolean
+    student_id: string
+    recommendations: ParentRecommendationItem[]
+    behavioral_insights: {
+      strengths: string[]
+      growth_areas: string[]
+      confidence_score: number
+      attention_status: string
+    }
+  }>(`/parent/recommendations/refresh/${studentId}`, {
+    method: 'POST',
+  })
+
+export const apiCompleteParentRecommendation = (recId: string) =>
+  apiFetch<{
+    success: boolean
+    id: string
+    student_id: string
+    status: string
+    completed_at: string
+  }>(`/parent/recommendations/${recId}/complete`, {
+    method: 'POST',
+  })
+
+export const apiGetNotifications = (options?: {
+  userId?: string
+  role?: 'teacher' | 'parent'
+  unreadOnly?: boolean
+  limit?: number
+}) => {
+  const params = new URLSearchParams()
+  if (options?.userId) params.append('user_id', options.userId)
+  if (options?.role) params.append('role', options.role)
+  if (options?.unreadOnly) params.append('unread_only', 'true')
+  if (options?.limit) params.append('limit', String(options.limit))
+  const qs = params.toString()
+  return apiFetch<{
+    user_id: string
+    notifications: NotificationItem[]
+    unread_count: number
+  }>(`/notifications${qs ? `?${qs}` : ''}`)
+}
+
+export const apiMarkNotificationRead = (notifId: string) =>
+  apiFetch<{ success: boolean; id: string }>(`/notifications/${notifId}/read`, {
+    method: 'POST',
+  })
+
+export const apiMarkAllNotificationsRead = (options?: { userId?: string; role?: 'teacher' | 'parent' }) => {
+  const params = new URLSearchParams()
+  if (options?.userId) params.append('user_id', options.userId)
+  if (options?.role) params.append('role', options.role)
+  const qs = params.toString()
+  return apiFetch<{ success: boolean; user_id: string }>(`/notifications/read-all${qs ? `?${qs}` : ''}`, {
+    method: 'POST',
+  })
+}
 
 export const apiGetStudentReport = (studentId: string) =>
   apiFetch<any>(`/reports/student/${studentId}`)

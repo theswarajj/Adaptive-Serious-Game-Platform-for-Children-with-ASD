@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react'
+import { useSensoryStore } from '../store/sensoryStore'
 
 export type IntroOutroType = 'intro' | 'outro'
 
@@ -18,16 +19,19 @@ interface GameIntroOutroProps {
 
 function playTone(freq: number, type: OscillatorType, duration: number, delay = 0, gainLevel = 0.2) {
   try {
+    const { soundEnabled, calmMode } = useSensoryStore.getState()
+    if (!soundEnabled) return
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
     if (!AudioCtx) return
     const ctx = new AudioCtx()
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
-    osc.type = type
+    const effectiveGain = calmMode ? gainLevel * 0.55 : gainLevel
+    osc.type = calmMode ? 'sine' : type
     osc.frequency.setValueAtTime(freq, ctx.currentTime + delay)
 
     gain.gain.setValueAtTime(0.001, ctx.currentTime + delay)
-    gain.gain.exponentialRampToValueAtTime(gainLevel, ctx.currentTime + delay + 0.02)
+    gain.gain.exponentialRampToValueAtTime(effectiveGain, ctx.currentTime + delay + 0.02)
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration)
 
     osc.connect(gain)
@@ -41,6 +45,8 @@ function playTone(freq: number, type: OscillatorType, duration: number, delay = 
 
 function playPopSound() {
   try {
+    const { soundEnabled, calmMode } = useSensoryStore.getState()
+    if (!soundEnabled) return
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
     if (!AudioCtx) return
     const ctx = new AudioCtx()
@@ -48,10 +54,10 @@ function playPopSound() {
     const gain = ctx.createGain()
     osc.type = 'sine'
     // Pitch drop creates realistic bubble/balloon pop
-    osc.frequency.setValueAtTime(800, ctx.currentTime)
+    osc.frequency.setValueAtTime(calmMode ? 650 : 800, ctx.currentTime)
     osc.frequency.exponentialRampToValueAtTime(140, ctx.currentTime + 0.08)
 
-    gain.gain.setValueAtTime(0.28, ctx.currentTime)
+    gain.gain.setValueAtTime(calmMode ? 0.14 : 0.24, ctx.currentTime)
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09)
 
     osc.connect(gain)

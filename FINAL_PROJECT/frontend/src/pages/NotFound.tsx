@@ -1,23 +1,37 @@
 import { Link } from 'react-router-dom'
+import NutmegMascot from '../components/NutmegMascot'
+import { playTapSound } from '../utils/soundFx'
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-playground flex items-center justify-center p-6 relative overflow-hidden">
-      <div className="absolute top-20 left-10 text-5xl animate-float opacity-20">🌈</div>
-      <div className="absolute bottom-20 right-10 text-4xl animate-float opacity-15" style={{animationDelay:'1s'}}>⭐</div>
-
-      <div className="fun-card-flat p-12 text-center max-w-md animate-bounceIn relative z-10">
-        <div className="text-7xl mb-6 animate-wiggle">🗺️</div>
-        <h1 className="text-5xl font-extrabold font-[var(--font-fun)] mb-3 text-[var(--color-sky-dark)]">Oops!</h1>
-        <p className="text-[var(--color-text-light)] text-lg mb-8">
-          This page doesn't exist! Let's go somewhere fun instead! 🚀
-        </p>
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-          <Link to="/" className="btn-fun btn-fun-md bg-ocean text-white shadow-lg no-underline">
+    <div className="min-h-screen bg-[#F7F9FC] flex items-center justify-center p-6 relative overflow-hidden">
+      <div className="duo-card p-10 sm:p-12 text-center max-w-md w-full bg-white animate-bounceIn relative z-10 space-y-5">
+        <NutmegMascot mood="thinking" size="xl" className="mx-auto" />
+        <div className="space-y-2">
+          <span className="inline-block px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-[#EBF9FF] text-[#0284C7] border border-[#BAE6FD]">
+            404 • Off the Path
+          </span>
+          <h1 className="text-4xl font-black font-[var(--font-fun)] text-slate-900">
+            Oops! Lost on the Trail
+          </h1>
+          <p className="text-slate-600 text-sm font-semibold leading-relaxed">
+            This page doesn&apos;t exist—let&apos;s hop right back onto your quest map!
+          </p>
+        </div>
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+          <Link
+            to="/"
+            onClick={() => playTapSound()}
+            className="duo-btn duo-btn-green w-full sm:flex-1 py-3 px-5 text-xs uppercase tracking-wider"
+          >
             🏠 Go Home
           </Link>
-          <Link to="/login" className="btn-fun btn-fun-md bg-white text-[var(--color-text)] border-3 border-[var(--color-border)] shadow-md no-underline">
-            🎮 Play Games
+          <Link
+            to="/login"
+            onClick={() => playTapSound()}
+            className="duo-btn duo-btn-white w-full sm:flex-1 py-3 px-5 text-xs uppercase tracking-wider"
+          >
+            🎮 Play Quests
           </Link>
         </div>
       </div>

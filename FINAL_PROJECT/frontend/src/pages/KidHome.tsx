@@ -2,54 +2,22 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useAuthStore } from '../store/authStore'
-import { getGameById, GAME_CATALOGUE } from '../data/games'
+import { useSensoryStore } from '../store/sensoryStore'
+import { getGameById } from '../data/games'
 import { apiGetStudentAssignments, apiGetStudentProfile } from '../api/client'
 import { SkeletonCard, SkeletonCurriculum } from '../components/SkeletonLoader'
-
-// Web Audio sound synthesizer for Duolingo-style rewards and mascot chirps
-function playChime(type: 'mascot' | 'star' | 'pop') {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
-    const ctx = new AudioCtx()
-
-    if (type === 'mascot') {
-      // Pleasant playful chirp
-      const notes = [587.33, 880, 1174.66]
-      notes.forEach((f, i) => {
-        const osc = ctx.createOscillator()
-        const gain = ctx.createGain()
-        osc.type = 'sine'
-        osc.frequency.setValueAtTime(f, ctx.currentTime + i * 0.08)
-        gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.08)
-        gain.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime + i * 0.08 + 0.02)
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.08 + 0.14)
-        osc.connect(gain)
-        gain.connect(ctx.destination)
-        osc.start(ctx.currentTime + i * 0.08)
-        osc.stop(ctx.currentTime + i * 0.08 + 0.15)
-      })
-    } else if (type === 'star') {
-      // Sparkle chime
-      const notes = [523.25, 659.25, 783.99, 1046.5]
-      notes.forEach((f, i) => {
-        const osc = ctx.createOscillator()
-        const gain = ctx.createGain()
-        osc.type = 'triangle'
-        osc.frequency.setValueAtTime(f, ctx.currentTime + i * 0.09)
-        gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.09)
-        gain.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + i * 0.09 + 0.02)
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.09 + 0.18)
-        osc.connect(gain)
-        gain.connect(ctx.destination)
-        osc.start(ctx.currentTime + i * 0.09)
-        osc.stop(ctx.currentTime + i * 0.09 + 0.2)
-      })
-    }
-  } catch {
-    // Restricted by gesture policy
-  }
-}
+import NutmegMascot from '../components/NutmegMascot'
+import SquirrelGuideCompanion, { type SquirrelGuideTarget } from '../components/SquirrelGuideCompanion'
+import ConfettiBurst from '../components/ConfettiBurst'
+import SlideDrawer from '../components/SlideDrawer'
+import {
+  playMascotChirp,
+  playFanfare,
+  playTapSound,
+  playFilterSelectSound,
+  playGameLaunchSound,
+  playGentleNudge,
+} from '../utils/soundFx'
 
 // Collectible sticker album badges
 const STICKER_COLLECTION = [
@@ -61,29 +29,27 @@ const STICKER_COLLECTION = [
   { id: 'turn', title: 'Turn-Taking Champion', emoji: '🚦', desc: 'Practiced patient reciprocal waiting on green and red!', unlocked: false, color: 'from-slate-400 to-slate-600' },
 ]
 
-const MASCOT_MESSAGES = [
-  "You're doing fantastic today, Alex! Let's conquer the next quest! 🌟",
-  "Take your time and breathe! Every little step makes your skills grow! 💖",
-  "Ms. Wilson is super proud of your practice this week! 👩‍🏫",
-  "Pop! Whiz! Ready to earn some shiny gold stars? 🎈",
-  "You have a 3-Day streak going! Keep up the brilliant focus! 🔥",
-]
-
 export default function KidHome() {
   const { name, logout, childId } = useAuthStore()
+  const {
+    calmMode: softTheme,
+    largeText,
+    soundEnabled,
+    toggleCalmMode,
+    toggleLargeText,
+    toggleSound,
+  } = useSensoryStore()
   const navigate = useNavigate()
 
   const [studentProfile, setStudentProfile] = useState<any>(null)
   const [assignments, setAssignments] = useState<any[]>([])
-  const [softTheme, setSoftTheme] = useState(false)
-  const [largeText, setLargeText] = useState(false)
   const [loading, setLoading] = useState(true)
 
-  // Duolingo UI Features
+  // Guided Path & Companion Features
   const [viewMode, setViewMode] = useState<'winding' | 'grid'>('winding')
   const [showStickers, setShowStickers] = useState(false)
-  const [mascotMsgIdx, setMascotMsgIdx] = useState(0)
-  const [mascotWiggle, setMascotWiggle] = useState(false)
+  const [showComfortDrawer, setShowComfortDrawer] = useState(false)
+  const [confettiBurst, setConfettiBurst] = useState(false)
 
   useEffect(() => {
     const studentTarget = childId || 'STU-1001'
@@ -107,14 +73,6 @@ export default function KidHome() {
     navigate('/')
   }
 
-  const handleMascotClick = () => {
-    playChime('mascot')
-    setMascotWiggle(true)
-    setTimeout(() => setMascotWiggle(false), 600)
-    setMascotMsgIdx((prev) => (prev + 1) % MASCOT_MESSAGES.length)
-  }
-
-  // Active teacher assignment is first unlocked incomplete assignment, or first pending
   const activeAssignment =
     assignments.find(
       (a) => a.status !== 'completed' && (a.is_unlocked === 1 || a.is_unlocked === true)
@@ -126,6 +84,50 @@ export default function KidHome() {
   const completedCount = assignments.filter((a) => a.status === 'completed').length
   const progressPercent = assignments.length > 0 ? Math.round((completedCount / assignments.length) * 100) : 0
 
+  const studentFirstName = (studentProfile?.full_name || name || 'Alex').split(' ')[0]
+
+  const squirrelGuideTargets: SquirrelGuideTarget[] = [
+    ...(activeGame
+      ? [
+          {
+            id: 'start-quest',
+            selector: '[data-guide="start-quest"]',
+            label: `Play ${activeGame.name}`,
+            message: `Tap the shiny green button to jump into "${activeGame.name}"! I will cheer for you!`,
+            icon: activeGame.icon,
+          },
+        ]
+      : []),
+    {
+      id: 'learning-path',
+      selector: '[data-guide="learning-path"]',
+      label: 'See Quest Map',
+      message: `Here is your step-by-step adventure map! Glows show what's unlocked next.`,
+      icon: '🗺️',
+    },
+    {
+      id: 'sticker-album',
+      selector: '[data-guide="sticker-album"]',
+      label: 'Sticker Album',
+      message: `Open your Trophy Cabinet to admire the badges you unlocked!`,
+      icon: '🏆',
+    },
+    {
+      id: 'all-missions',
+      selector: '[data-guide="all-missions"]',
+      label: 'Game Cards',
+      message: `Browse all of your teacher-assigned activities in tidy 3D cards!`,
+      icon: '🎮',
+    },
+    {
+      id: 'comfort-settings',
+      selector: '[data-guide="comfort-settings"]',
+      label: 'Calm & Sound',
+      message: `Adjust calmer colors, larger text, or playful sound chimes right here.`,
+      icon: '🌿',
+    },
+  ]
+
   return (
     <div
       className={`min-h-screen relative overflow-hidden transition-colors duration-300 ${
@@ -134,6 +136,7 @@ export default function KidHome() {
           : 'bg-gradient-to-b from-[#EBF4FF] via-[#F5F8FF] to-[#FFF9E6] text-slate-800'
       } ${largeText ? 'text-lg' : 'text-base'}`}
     >
+      <ConfettiBurst active={confettiBurst} count={28} />
       {/* Gentle Floating Magical Background Elements */}
       {!softTheme && (
         <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden">
@@ -146,16 +149,16 @@ export default function KidHome() {
         </div>
       )}
 
-      {/* ── Duolingo-style Top HUD & Tactile Navbar ─────────────────────── */}
-      <nav className="sticky top-0 z-50 backdrop-blur-xl bg-white/90 border-b-2 border-slate-200/80 shadow-xs">
-        <div className="max-w-5xl mx-auto px-6 h-18 flex items-center justify-between">
+      {/* ── Tactile 3D Top HUD & Navbar ──────────────────────────────────── */}
+      <nav className="sticky top-0 z-40 backdrop-blur-xl bg-white/95 border-b-2 border-slate-200/80 shadow-xs">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-18 flex items-center justify-between gap-2">
           <Link to="/kid" className="flex items-center gap-3 no-underline group">
-            <div className="w-11 h-11 bg-gradient-to-tr from-amber-400 via-pink-400 to-indigo-500 rounded-2xl flex items-center justify-center text-2xl shadow-md group-hover:scale-105 transition-transform animate-wiggle">
-              ✨
+            <div className="w-11 h-11 bg-gradient-to-tr from-amber-100 via-orange-50 to-sky-100 rounded-2xl flex items-center justify-center shadow-md border-2 border-amber-300 group-hover:scale-105 transition-transform">
+              <NutmegMascot mood="happy" size="sm" interactive={false} />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-[var(--font-fun)] font-black text-2xl tracking-tight text-slate-800">
+                <span className="font-[var(--font-fun)] font-black text-xl sm:text-2xl tracking-tight text-slate-800">
                   SkillSpark
                 </span>
                 <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 hidden sm:inline">
@@ -163,63 +166,159 @@ export default function KidHome() {
                 </span>
               </div>
               <span className="text-[11px] font-semibold text-slate-400 hidden sm:block">
-                Interactive Learning Kingdom
+                Nutmeg&apos;s Learning Kingdom
               </span>
             </div>
           </Link>
 
-          {/* Gamified Duolingo Top HUD Counters */}
-          <div className="flex items-center gap-3">
-            {/* Streak Counter */}
+          {/* Clean Student Top HUD Counters & Essential Comfort Controls */}
+          <div className="flex items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-amber-50 border-2 border-amber-200 shadow-xs" title="3 Days Streak!">
-              <span className="text-lg animate-bounce">🔥</span>
-              <span className="font-[var(--font-fun)] font-black text-sm text-amber-700">3 Days</span>
+              <span className="text-lg">🔥</span>
+              <span className="font-[var(--font-fun)] font-black text-xs sm:text-sm text-amber-700">3 Days</span>
             </div>
 
-            {/* Stars Counter */}
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-sky-50 border-2 border-sky-200 shadow-xs" title="Stars Earned">
               <span className="text-lg">⭐</span>
-              <span className="font-[var(--font-fun)] font-black text-sm text-sky-700">{studentProfile?.stars_earned ?? 15}</span>
+              <span className="font-[var(--font-fun)] font-black text-xs sm:text-sm text-sky-700">{studentProfile?.stars_earned ?? 15}</span>
             </div>
 
-            {/* Gems / Energy */}
-            <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-indigo-50 border-2 border-indigo-200 shadow-xs" title="Energy Gems">
-              <span className="text-base">💎</span>
-              <span className="font-[var(--font-fun)] font-black text-sm text-indigo-700">120</span>
-            </div>
+            <Link
+              to="/kid/games"
+              data-guide="all-missions"
+              onClick={() => playTapSound()}
+              className="btn-3d btn-3d-slate text-xs px-3 py-1.5 font-black text-indigo-700 no-underline hidden sm:inline-flex items-center gap-1"
+            >
+              <span>🎮</span>
+              <span>Games</span>
+            </Link>
 
-            {/* Sensory Calm Mode Toggle */}
             <button
-              onClick={() => setSoftTheme(!softTheme)}
-              title={softTheme ? "Calm Mode Active" : "Enable Sensory Calm Mode"}
-              className={`btn-3d text-xs px-3 py-1.5 font-bold cursor-pointer flex items-center gap-1 ${
+              type="button"
+              data-guide="comfort-settings"
+              onClick={() => {
+                playTapSound()
+                setShowComfortDrawer(true)
+              }}
+              title="Calm Mode, Sounds & Font Controls"
+              className={`btn-3d text-xs px-3 py-1.5 font-black cursor-pointer flex items-center gap-1.5 ${
                 softTheme ? 'btn-3d-teal text-white' : 'btn-3d-slate text-slate-700'
               }`}
             >
-              <span>{softTheme ? '🌙 Calm Mode: ON' : '☀️ Sensory Mode'}</span>
+              <span>{softTheme ? '🌙' : '🌿'}</span>
+              <span className="hidden md:inline">{softTheme ? 'Calm ON' : 'Comfort'}</span>
             </button>
 
-            {/* Big Font Toggle */}
             <button
-              onClick={() => setLargeText(!largeText)}
-              title="Large Friendly Text"
-              className={`btn-3d text-xs px-2.5 py-1.5 font-bold cursor-pointer ${
-                largeText ? 'btn-3d-amber text-amber-950' : 'btn-3d-slate text-slate-700'
-              }`}
-            >
-              🔤
-            </button>
-
-            {/* Sign Out */}
-            <button
-              onClick={handleLogout}
-              className="text-xs font-black text-slate-500 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-2xl transition-all cursor-pointer border border-slate-200 hover:text-slate-800"
+              onClick={() => {
+                playTapSound()
+                handleLogout()
+              }}
+              className="btn-3d btn-3d-slate text-xs font-black text-slate-600 hover:text-rose-600 px-3 py-1.5 cursor-pointer"
             >
               👋 Bye!
             </button>
           </div>
         </div>
       </nav>
+
+      {/* Kid Comfort, Sound & Quick Guide Sliding Drawer */}
+      <SlideDrawer
+        open={showComfortDrawer}
+        onClose={() => setShowComfortDrawer(false)}
+        side="right"
+        title="Comfort & Play Guide"
+        subtitle="Customize sounds, calmer colors, and text size"
+        icon="🌿"
+      >
+        <div className="space-y-5">
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-sky-50 to-emerald-50 border-2 border-sky-200/80 flex items-center gap-3.5">
+            <NutmegMascot mood="happy" size="sm" onClick={() => playMascotChirp()} />
+            <p className="text-xs font-bold text-slate-700 leading-relaxed">
+              You are always in control! Turn sound chimes or calm colors on/off whenever you like.
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => {
+                toggleCalmMode()
+              }}
+              className={`w-full p-4 rounded-2xl border-2 text-left flex items-center justify-between cursor-pointer transition-all ${
+                softTheme ? 'border-teal-400 bg-teal-50/90' : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div>
+                <div className="font-black text-sm text-slate-900">🌙 Sensory Calm Mode</div>
+                <div className="text-xs text-slate-500 font-medium mt-0.5">Softer pastel palette &amp; minimal motion</div>
+              </div>
+              <span className={`px-3 py-1 rounded-full text-xs font-black ${softTheme ? 'bg-teal-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                {softTheme ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleSound()
+              }}
+              className={`w-full p-4 rounded-2xl border-2 text-left flex items-center justify-between cursor-pointer transition-all ${
+                soundEnabled ? 'border-sky-400 bg-sky-50/80' : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div>
+                <div className="font-black text-sm text-slate-900">🔊 Fun Sound Chimes</div>
+                <div className="text-xs text-slate-500 font-medium mt-0.5">Gentle musical pops &amp; streak cheers</div>
+              </div>
+              <span className={`px-3 py-1 rounded-full text-xs font-black ${soundEnabled ? 'bg-sky-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                {soundEnabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playTapSound()
+                toggleLargeText()
+              }}
+              className={`w-full p-4 rounded-2xl border-2 text-left flex items-center justify-between cursor-pointer transition-all ${
+                largeText ? 'border-amber-400 bg-amber-50/80' : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div>
+                <div className="font-black text-sm text-slate-900">🔤 Large Friendly Text</div>
+                <div className="text-xs text-slate-500 font-medium mt-0.5">Easier-to-read larger card typography</div>
+              </div>
+              <span className={`px-3 py-1 rounded-full text-xs font-black ${largeText ? 'bg-amber-500 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                {largeText ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs text-slate-600">
+            <div className="font-black text-slate-800 uppercase tracking-wider text-[11px]">
+              🎮 Quick Play Tips
+            </div>
+            <p className="font-medium leading-relaxed">
+              • Click any glowing <strong>START!</strong> stepping stone to launch your quest.<br />
+              • You can always use the camera, your voice, or simply tap cards directly on screen.<br />
+              • Tap <strong>☕ Take a Break</strong> inside any game whenever you want to breathe and pause.
+            </p>
+          </div>
+
+          <Link
+            to="/kid/games"
+            onClick={() => {
+              playTapSound()
+              setShowComfortDrawer(false)
+            }}
+            className="btn-3d btn-3d-blue w-full py-3 text-xs font-black text-white no-underline"
+          >
+            📚 View All My Assigned Quests
+          </Link>
+        </div>
+      </SlideDrawer>
 
       <div className="max-w-5xl mx-auto px-6 py-8 relative z-10 space-y-8">
         {/* ── Student Hero Card with Claymorphism & 3D Badges ────────────── */}
@@ -281,9 +380,12 @@ export default function KidHome() {
             {/* Trophy Cabinet & Sticker Album Action Button */}
             <div className="flex flex-col items-center gap-3 shrink-0">
               <button
+                data-guide="sticker-album"
                 onClick={() => {
-                  playChime('star')
+                  playFanfare()
+                  setConfettiBurst(true)
                   setShowStickers(true)
+                  setTimeout(() => setConfettiBurst(false), 1100)
                 }}
                 className="btn-3d btn-3d-amber px-5 py-3 rounded-2xl font-black text-sm text-amber-950 flex items-center gap-2 shadow-md cursor-pointer"
               >
@@ -348,7 +450,9 @@ export default function KidHome() {
 
               <Link
                 to={`/kid/games/${activeGame.id}`}
-                className="btn-3d btn-3d-amber text-lg px-8 py-4 text-amber-950 no-underline shrink-0 flex items-center gap-3 shadow-lg"
+                data-guide="start-quest"
+                onClick={() => playGameLaunchSound(activeGame.level)}
+                className="btn-3d btn-3d-amber text-lg px-8 py-4 text-amber-950 no-underline shrink-0 flex items-center gap-3 shadow-lg active:scale-95 transition-transform"
               >
                 <span>▶ Start Adventure!</span>
                 <span className="text-2xl animate-float">🚀</span>
@@ -357,8 +461,8 @@ export default function KidHome() {
           </motion.div>
         ) : null}
 
-        {/* ── Duolingo-style Winding Stepping Stone Learning Path ────────── */}
-        <div className="clay-card p-6 md:p-10 relative">
+        {/* ── Winding Stepping Stone Learning Path ───────────────────────── */}
+        <div data-guide="learning-path" className="clay-card-3d p-6 md:p-10 relative">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-8 pb-4 border-b border-slate-100">
             <div>
               <h3 className="font-[var(--font-fun)] font-black text-2xl flex items-center gap-2 text-slate-800">
@@ -372,10 +476,13 @@ export default function KidHome() {
               </p>
             </div>
 
-            {/* View Mode Toggle: Duolingo Path vs Grid */}
+            {/* View Mode Toggle: Winding Path vs Cards Grid */}
             <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
               <button
-                onClick={() => setViewMode('winding')}
+                onClick={() => {
+                  playFilterSelectSound()
+                  setViewMode('winding')
+                }}
                 className={`btn-3d text-xs px-3 py-1.5 font-black cursor-pointer ${
                   viewMode === 'winding' ? 'btn-3d-blue text-white' : 'btn-3d-slate text-slate-600'
                 }`}
@@ -383,7 +490,10 @@ export default function KidHome() {
                 <span>🗺️ Winding Path</span>
               </button>
               <button
-                onClick={() => setViewMode('grid')}
+                onClick={() => {
+                  playFilterSelectSound()
+                  setViewMode('grid')
+                }}
                 className={`btn-3d text-xs px-3 py-1.5 font-black cursor-pointer ${
                   viewMode === 'grid' ? 'btn-3d-blue text-white' : 'btn-3d-slate text-slate-600'
                 }`}
@@ -399,9 +509,18 @@ export default function KidHome() {
             <div className="p-10 text-center text-slate-400 text-sm font-semibold bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200">
               No assignments loaded. Please check with your teacher.
             </div>
-          ) : viewMode === 'winding' ? (
-            /* Duolingo Winding Stepping Stones View */
-            <div className="relative py-6 max-w-md mx-auto flex flex-col items-center">
+          ) : (
+            <AnimatePresence mode="wait">
+              {viewMode === 'winding' ? (
+                /* Winding Stepping Stones View */
+                <motion.div
+                  key="kid-view-winding"
+                  initial={{ opacity: 0, x: -16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 16 }}
+                  transition={{ duration: 0.22 }}
+                  className="relative py-6 max-w-md mx-auto flex flex-col items-center"
+                >
               {assignments.map((asg, idx) => {
                 const g = getGameById(asg.game_id)
                 const isCompleted = asg.status === 'completed'
@@ -448,7 +567,8 @@ export default function KidHome() {
                       {isPlayable && g ? (
                         <Link
                           to={`/kid/games/${g.id}`}
-                          className={`w-20 h-20 rounded-full flex flex-col items-center justify-center text-3xl shadow-lg transition-transform duo-step-node no-underline ${
+                          onClick={() => playGameLaunchSound(g.level)}
+                          className={`w-20 h-20 rounded-full flex flex-col items-center justify-center text-3xl shadow-lg transition-transform duo-step-node active:scale-90 no-underline ${
                             isCompleted
                               ? 'btn-3d btn-3d-green text-white'
                               : isCurrent
@@ -460,10 +580,15 @@ export default function KidHome() {
                           <span className="text-[10px] font-black mt-0.5">#{asg.sequence_order || idx + 1}</span>
                         </Link>
                       ) : (
-                        <div className="w-18 h-18 rounded-full bg-slate-200 border-4 border-slate-300 flex flex-col items-center justify-center text-slate-400 shadow-inner">
+                        <button
+                          type="button"
+                          onClick={() => playGentleNudge()}
+                          title="Finish earlier steps first!"
+                          className="w-18 h-18 rounded-full bg-slate-200 hover:bg-slate-300/70 active:scale-95 transition-transform border-4 border-slate-300 flex flex-col items-center justify-center text-slate-400 shadow-inner cursor-pointer"
+                        >
                           <span className="text-xl">🔒</span>
                           <span className="text-[9px] font-black">#{asg.sequence_order || idx + 1}</span>
-                        </div>
+                        </button>
                       )}
                     </div>
 
@@ -485,10 +610,17 @@ export default function KidHome() {
                   </div>
                 )
               })}
-            </div>
-          ) : (
-            /* Cards View */
-            <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
+                </motion.div>
+              ) : (
+                /* Cards View */
+                <motion.div
+                  key="kid-view-grid"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16 }}
+                  transition={{ duration: 0.22 }}
+                  className="grid sm:grid-cols-2 md:grid-cols-3 gap-4"
+                >
               {assignments.map((asg, idx) => {
                 const g = getGameById(asg.game_id)
                 const isCompleted = asg.status === 'completed'
@@ -531,7 +663,8 @@ export default function KidHome() {
                     {isCompleted ? (
                       <Link
                         to={`/kid/games/${g?.id || asg.game_id}`}
-                        className="btn-3d btn-3d-slate text-xs px-3 py-1.5 text-emerald-700 no-underline shrink-0"
+                        onClick={() => playGameLaunchSound(g?.level || 1)}
+                        className="btn-3d btn-3d-slate text-xs px-3 py-1.5 text-emerald-700 no-underline shrink-0 active:scale-95 transition-transform"
                         title="Replay for fun and extra stars"
                       >
                         ⭐ Replay
@@ -539,57 +672,35 @@ export default function KidHome() {
                     ) : isPlayable && g ? (
                       <Link
                         to={`/kid/games/${g.id}`}
-                        className="btn-3d btn-3d-blue text-xs px-3.5 py-1.5 text-white no-underline shrink-0"
+                        onClick={() => playGameLaunchSound(g.level)}
+                        className="btn-3d btn-3d-blue text-xs px-3.5 py-1.5 text-white no-underline shrink-0 active:scale-95 transition-transform"
                       >
                         ▶ Play
                       </Link>
                     ) : (
-                      <span className="text-xs font-black text-slate-400 px-3 py-1.5 rounded-xl bg-slate-200/80 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => playGentleNudge()}
+                        className="text-xs font-black text-slate-400 px-3 py-1.5 rounded-xl bg-slate-200/80 hover:bg-slate-300/80 active:scale-95 transition-transform shrink-0 cursor-pointer"
+                      >
                         🔒 Locked
-                      </span>
+                      </button>
                     )}
                   </motion.div>
                 )
               })}
-            </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           )}
         </div>
       </div>
 
-      {/* ── Mascot Nutmeg Floating Companion Widget (Bottom Right) ──────── */}
-      <div className="fixed bottom-6 right-6 z-40 flex items-end gap-3 select-none">
-        {/* Animated Speech Bubble */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={mascotMsgIdx}
-            initial={{ opacity: 0, scale: 0.8, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.8, y: -10 }}
-            className="p-3.5 bg-white/95 backdrop-blur-md rounded-2xl border-2 border-amber-300 shadow-xl max-w-xs text-xs font-bold text-slate-800 relative hidden sm:block"
-          >
-            <div className="flex items-center justify-between gap-1 mb-1 text-[10px] font-black uppercase text-amber-700">
-              <span>🐿️ Nutmeg Says:</span>
-              <span className="text-slate-400 cursor-pointer" onClick={handleMascotClick}>Next ❯</span>
-            </div>
-            <p className="leading-snug">{MASCOT_MESSAGES[mascotMsgIdx]}</p>
-            {/* Speech bubble beak */}
-            <div className="absolute -right-2 bottom-4 w-0 h-0 border-t-8 border-t-transparent border-b-8 border-b-transparent border-l-8 border-l-amber-300" />
-          </motion.div>
-        </AnimatePresence>
-
-        {/* Mascot Avatar Button */}
-        <button
-          onClick={handleMascotClick}
-          title="Click to talk with Nutmeg!"
-          className={`w-16 h-16 rounded-full bg-gradient-to-tr from-amber-400 to-orange-500 p-0.5 shadow-2xl border-3 border-white cursor-pointer transition-transform ${
-            mascotWiggle ? 'animate-wiggle scale-110' : 'hover:scale-105 active:scale-95'
-          }`}
-        >
-          <div className="w-full h-full bg-white rounded-full flex items-center justify-center text-3xl shadow-inner">
-            🐿️
-          </div>
-        </button>
-      </div>
+      {/* ── Roaming, Hiding & Guiding Squirrel Companion ────────────── */}
+      <SquirrelGuideCompanion
+        studentName={studentFirstName}
+        guideTargets={squirrelGuideTargets}
+      />
 
       {/* ── Sticker Album & Trophy Cabinet Modal ─────────────────────────── */}
       <AnimatePresence>
@@ -661,7 +772,7 @@ export default function KidHome() {
               <div className="pt-2 flex justify-end">
                 <button
                   onClick={() => {
-                    playChime('star')
+                    playFanfare()
                     setShowStickers(false)
                   }}
                   className="btn-3d btn-3d-blue px-6 py-2.5 rounded-xl font-black text-xs text-white cursor-pointer"

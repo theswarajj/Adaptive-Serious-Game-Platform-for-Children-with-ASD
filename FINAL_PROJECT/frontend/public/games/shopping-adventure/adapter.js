@@ -100,4 +100,39 @@
   }, 1000);
 
   console.log('[Adapter] Shopping Adventure / Supermarket Adventure bridge ready');
+
+  // Tactile click micro-chime & button spring enhancement across all UI interactions
+  (function enhanceInteractiveFeedback() {
+    let uiCtx = null;
+    function playUiTap() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        uiCtx = uiCtx || new AudioCtx();
+        if (uiCtx.state === 'suspended') uiCtx.resume().catch(function() {});
+        const now = uiCtx.currentTime;
+        const osc = uiCtx.createOscillator();
+        const gain = uiCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(720, now + 0.045);
+        gain.gain.setValueAtTime(0.055, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+        osc.connect(gain);
+        gain.connect(uiCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.07);
+      } catch (e) {}
+    }
+
+    const style = document.createElement('style');
+    style.textContent = 'button, [role="button"], .opt, .choice, .card-btn { transition: transform 0.14s cubic-bezier(0.34,1.56,0.64,1), filter 0.15s ease !important; } button:active, [role="button"]:active, .opt:active, .choice:active, .card-btn:active { transform: scale(0.95) !important; }';
+    document.head && document.head.appendChild(style);
+
+    document.addEventListener('pointerdown', function(ev) {
+      if (ev.target && ev.target.closest && ev.target.closest('button, [role="button"], .opt, .choice, .card-btn')) {
+        playUiTap();
+      }
+    }, true);
+  })();
 })();

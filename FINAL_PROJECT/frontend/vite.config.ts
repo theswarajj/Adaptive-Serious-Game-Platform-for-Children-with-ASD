@@ -7,6 +7,9 @@ export default defineConfig({
     react(),
     tailwindcss(),
   ],
+  optimizeDeps: {
+    include: ['three'],
+  },
   server: {
     port: 5173,
     proxy: {

@@ -42,6 +42,8 @@ def migrate_users_table(conn):
                 role TEXT NOT NULL CHECK(role IN ('teacher', 'student', 'parent', 'caregiver', 'therapist', 'developer')),
                 password_hash TEXT,
                 pin_hash TEXT,
+                email TEXT,
+                phone TEXT,
                 status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive', 'suspended')),
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -58,6 +60,17 @@ def migrate_users_table(conn):
         conn.commit()
         conn.execute("PRAGMA foreign_keys=ON;")
         print("Users table migration complete.")
+
+    cur.execute("PRAGMA table_info(users);")
+    user_cols = {r[1] for r in cur.fetchall()}
+    if user_cols:
+        for col_name, col_type in (("password_hash", "TEXT"), ("email", "TEXT"), ("phone", "TEXT")):
+            if col_name not in user_cols:
+                try:
+                    cur.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_type};")
+                except Exception:
+                    pass
+        conn.commit()
 
 
 def init_enhanced_db():
@@ -76,6 +89,8 @@ def init_enhanced_db():
             role TEXT NOT NULL CHECK(role IN ('teacher', 'student', 'parent', 'caregiver', 'therapist', 'developer')),
             password_hash TEXT,
             pin_hash TEXT,
+            email TEXT,
+            phone TEXT,
             status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive', 'suspended')),
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -268,6 +283,39 @@ def init_enhanced_db():
         );
     """)
 
+    # 14. Tailored Parent Home Recommendations (AI Coach + Teacher-Synced Transfer Plans)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS parent_recommendations (
+            id TEXT PRIMARY KEY,
+            student_id TEXT NOT NULL REFERENCES students(id),
+            parent_id TEXT,
+            recommended_game_id TEXT,
+            focus_domain TEXT NOT NULL,
+            title TEXT NOT NULL,
+            home_activity TEXT NOT NULL,
+            sensory_tip TEXT,
+            co_regulation_cue TEXT,
+            rationale TEXT NOT NULL,
+            priority TEXT DEFAULT 'high',
+            source TEXT DEFAULT 'ai_coach',
+            teacher_approved INTEGER DEFAULT 0,
+            completed_at TEXT,
+            status TEXT DEFAULT 'active' CHECK(status IN ('active', 'completed', 'dismissed')),
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+    """)
+
+    # Idempotent column upgrades on existing ai_recommendations databases
+    for alter_sql in [
+        "ALTER TABLE ai_recommendations ADD COLUMN alternative_games_json TEXT",
+        "ALTER TABLE ai_recommendations ADD COLUMN attention_status TEXT DEFAULT 'engaged'",
+        "ALTER TABLE ai_recommendations ADD COLUMN bandit_breakdown_json TEXT",
+    ]:
+        try:
+            cur.execute(alter_sql)
+        except sqlite3.OperationalError:
+            pass
+
     conn.commit()
     conn.close()
     print("Database schema successfully verified and updated.")
@@ -406,6 +454,26 @@ def seed_demo_data():
             INSERT INTO messages (id, sender_id, receiver_id, student_id, content, is_read, created_at)
             VALUES ('msg-02', 'usr-teacher-01', 'usr-parent-01', 'STU-1001',
                     'Wonderful news, Elena! I have assigned My Turn / Your Turn next to help with turn-taking and impulse control. Let me know how he does!', 0, ?)
+        """, (now,))
+
+    # 13. Initial Tailored Parent Recommendations for Alex
+    cur.execute("SELECT id FROM parent_recommendations WHERE student_id = 'STU-1001'")
+    if not cur.fetchone():
+        cur.execute("""
+            INSERT INTO parent_recommendations (
+                id, student_id, parent_id, recommended_game_id, focus_domain,
+                title, home_activity, sensory_tip, co_regulation_cue, rationale,
+                priority, source, teacher_approved, status, created_at
+            ) VALUES (
+                'prec-01', 'STU-1001', 'usr-parent-01', 'my-turn-your-turn',
+                'Social Interaction & Reciprocity',
+                'Reciprocal Waiting Game with Visual Countdown',
+                'Pair 1 round of My Turn / Your Turn with a fun 2-minute kitchen or toy-sharing routine: hold up a green card or fingers when it is Alex''s turn, then pause silently for 3 seconds before passing back.',
+                'Keep lighting calm and use quiet chimes if transition restlessness appears.',
+                'Celebrate calm waiting with specific praise: "I loved how steady your hands stayed while waiting for green!"',
+                'AI detected 52% baseline in Social Interaction alongside teacher observation noting slight restlessness during group transitions.',
+                'high', 'teacher_synced', 1, 'active', ?
+            )
         """, (now,))
 
     conn.commit()

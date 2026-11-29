@@ -1,10 +1,13 @@
 import { Link } from 'react-router-dom'
 import { useState, useEffect } from 'react'
-import { motion } from 'framer-motion'
+import { motion, AnimatePresence } from 'framer-motion'
 import { useAuthStore } from '../store/authStore'
 import { getGameById } from '../data/games'
 import { apiGetStudentAssignments, apiGetStudentProfile } from '../api/client'
 import { SkeletonCard } from '../components/SkeletonLoader'
+import NutmegMascot from '../components/NutmegMascot'
+import SquirrelGuideCompanion, { type SquirrelGuideTarget } from '../components/SquirrelGuideCompanion'
+import { playFilterSelectSound, playGameLaunchSound, playGentleNudge, playTapSound } from '../utils/soundFx'
 
 export default function GameLibrary() {
   const [assignments, setAssignments] = useState<any[]>([])
@@ -65,6 +68,7 @@ export default function GameLibrary() {
           {isTeacher ? (
             <Link
               to="/teacher"
+              onClick={() => playTapSound()}
               className="flex items-center gap-2 no-underline text-indigo-700 hover:text-indigo-900 transition-colors font-black text-sm"
             >
               <span>←</span>
@@ -73,6 +77,7 @@ export default function GameLibrary() {
           ) : (
             <Link
               to="/kid"
+              onClick={() => playTapSound()}
               className="flex items-center gap-2 no-underline text-slate-500 hover:text-slate-800 transition-colors font-black text-sm"
             >
               <span>←</span>
@@ -80,8 +85,8 @@ export default function GameLibrary() {
             </Link>
           )}
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 bg-gradient-to-tr from-amber-400 via-pink-400 to-indigo-500 rounded-2xl flex items-center justify-center text-xl shadow-sm animate-wiggle">
-              ✨
+            <div className="w-10 h-10 bg-gradient-to-tr from-amber-100 via-orange-50 to-sky-100 rounded-2xl flex items-center justify-center shadow-sm border-2 border-amber-300">
+              <NutmegMascot mood="happy" size="sm" interactive={false} />
             </div>
             <span className="font-[var(--font-fun)] font-black text-xl text-slate-800 tracking-tight">
               SkillSpark
@@ -101,7 +106,7 @@ export default function GameLibrary() {
 
       <div className="max-w-5xl mx-auto px-6 py-8 relative z-10 space-y-6">
         {/* Header Banner */}
-        <div className="clay-card p-7 md:p-8">
+        <div className="clay-card-3d p-7 md:p-8">
           <div className="flex flex-wrap items-center gap-2.5 mb-2">
             <h1 className="text-3xl md:text-4xl font-black font-[var(--font-fun)] text-slate-800 tracking-tight">
               {isTeacher ? '🎮 Serious Games Testing Library' : '🎯 My Teacher-Assigned Missions'}
@@ -121,9 +126,12 @@ export default function GameLibrary() {
           </p>
 
           {/* 3D Filter buttons */}
-          <div className="flex flex-wrap items-center gap-3 pt-6 mt-6 border-t border-slate-100">
+          <div data-guide="library-filters" className="flex flex-wrap items-center gap-3 pt-6 mt-6 border-t border-slate-100">
             <button
-              onClick={() => setFilterStatus('all')}
+              onClick={() => {
+                playFilterSelectSound()
+                setFilterStatus('all')
+              }}
               className={`btn-3d text-xs px-4 py-2 ${
                 filterStatus === 'all' ? 'btn-3d-blue text-white' : 'btn-3d-slate text-slate-600'
               }`}
@@ -131,7 +139,10 @@ export default function GameLibrary() {
               All Assigned ({assignments.length})
             </button>
             <button
-              onClick={() => setFilterStatus('active')}
+              onClick={() => {
+                playFilterSelectSound()
+                setFilterStatus('active')
+              }}
               className={`btn-3d text-xs px-4 py-2 ${
                 filterStatus === 'active' ? 'btn-3d-blue text-white' : 'btn-3d-slate text-slate-600'
               }`}
@@ -140,7 +151,10 @@ export default function GameLibrary() {
               {assignments.filter((a) => a.is_unlocked === 1 && a.status !== 'completed').length})
             </button>
             <button
-              onClick={() => setFilterStatus('completed')}
+              onClick={() => {
+                playFilterSelectSound()
+                setFilterStatus('completed')
+              }}
               className={`btn-3d text-xs px-4 py-2 ${
                 filterStatus === 'completed' ? 'btn-3d-blue text-white' : 'btn-3d-slate text-slate-600'
               }`}
@@ -161,7 +175,15 @@ export default function GameLibrary() {
             <p className="font-bold text-slate-600">No missions match the selected filter.</p>
           </div>
         ) : (
-          <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-6">
+          <AnimatePresence mode="wait">
+          <motion.div
+            key={filterStatus}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.2 }}
+            className="grid sm:grid-cols-2 md:grid-cols-3 gap-6"
+          >
             {filteredAssignments.map((asg, idx) => {
               const game = getGameById(asg.game_id)
               const isCompleted = asg.status === 'completed'
@@ -173,15 +195,17 @@ export default function GameLibrary() {
               return (
                 <motion.div
                   key={asg.id || idx}
-                  whileHover={{ y: -4 }}
-                  transition={{ duration: 0.2 }}
-                  className={`clay-card p-6 flex flex-col justify-between transition-all relative overflow-hidden border-2 ${
+                  data-guide={isCurrent ? 'active-mission' : undefined}
+                  whileHover={{ y: -5, scale: isUnlocked ? 1.015 : 1 }}
+                  whileTap={{ scale: isUnlocked ? 0.98 : 0.99 }}
+                  transition={{ duration: 0.18 }}
+                  className={`clay-card-3d p-6 flex flex-col justify-between transition-all relative overflow-hidden ${
                     isTeacher
-                      ? 'border-indigo-200/80 hover:border-indigo-400 shadow-sm'
+                      ? 'border-indigo-200/80 hover:border-indigo-400'
                       : isCompleted
-                      ? 'border-emerald-300 bg-emerald-50/40 shadow-xs'
+                      ? 'border-emerald-300 bg-emerald-50/40'
                       : isCurrent
-                      ? 'border-blue-400 ring-4 ring-blue-100 shadow-md bg-white'
+                      ? 'border-blue-400 ring-4 ring-blue-100 bg-white'
                       : 'border-slate-200 bg-slate-50/70 opacity-75'
                   }`}
                 >
@@ -250,6 +274,7 @@ export default function GameLibrary() {
                     {isUnlocked ? (
                       <Link
                         to={`/kid/games/${game.id}`}
+                        onClick={() => playGameLaunchSound(game.level)}
                         className={`w-full py-3.5 btn-3d text-sm no-underline ${
                           isTeacher
                             ? 'btn-3d-purple text-white'
@@ -268,17 +293,52 @@ export default function GameLibrary() {
                         <span className="ml-1 text-base">🚀</span>
                       </Link>
                     ) : (
-                      <div className="w-full py-3.5 rounded-2xl font-black text-xs bg-slate-200 text-slate-500 flex items-center justify-center gap-1.5 cursor-not-allowed">
+                      <button
+                        type="button"
+                        onClick={() => playGentleNudge()}
+                        className="w-full py-3.5 rounded-2xl font-black text-xs bg-slate-200 hover:bg-slate-300/80 active:scale-95 transition-transform text-slate-500 flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
                         <span>🔒 Complete Step #{asg.sequence_order - 1} First</span>
-                      </div>
+                      </button>
                     )}
                   </div>
                 </motion.div>
               )
             })}
-          </div>
+          </motion.div>
+          </AnimatePresence>
         )}
       </div>
+
+      {!isTeacher && (() => {
+        const activeGame = activeAssignment ? getGameById(activeAssignment.game_id) : undefined
+        const targets: SquirrelGuideTarget[] = [
+          ...(activeGame
+            ? [
+                {
+                  id: 'active-mission',
+                  selector: '[data-guide="active-mission"]',
+                  label: `Open ${activeGame.name}`,
+                  message: `Here is your next adventure "${activeGame.name}"! Click Play Mission Now when you are ready.`,
+                  icon: activeGame.icon,
+                },
+              ]
+            : []),
+          {
+            id: 'library-filters',
+            selector: '[data-guide="library-filters"]',
+            label: 'Filter Games',
+            message: `Switch between All Assigned, Active & Ready, or Completed games right here!`,
+            icon: '🔍',
+          },
+        ]
+        return (
+          <SquirrelGuideCompanion
+            studentName={(studentProfile?.full_name || name || 'Alex').split(' ')[0]}
+            guideTargets={targets}
+          />
+        )
+      })()}
     </div>
   )
 }

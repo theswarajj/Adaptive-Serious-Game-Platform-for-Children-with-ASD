@@ -22,6 +22,7 @@ import sys
 import ctypes
 import tempfile
 import string
+import statistics
 import difflib
 import queue
 from collections import deque
@@ -93,7 +94,7 @@ class ThreadedCamera:
             self.cap.set(cv2.CAP_PROP_FOURCC, fourcc)
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            self.cap.set(cv2.CAP_PROP_FPS, 30)
+            self.cap.set(cv2.CAP_PROP_FPS, 60)
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
             ret, f = self.cap.read()
@@ -201,6 +202,8 @@ class AsyncHandTracker:
     def close(self):
         self.running = False
         self.has_new_frame.set()
+        if hasattr(self, "thread") and self.thread and self.thread.is_alive():
+            self.thread.join(timeout=0.6)
         try:
             self.hands.close()
         except Exception:
@@ -209,8 +212,9 @@ class AsyncHandTracker:
 
 class AsyncFaceMeshTracker:
     """
-    Decoupled Asynchronous Face Mesh & Head Tracker for Follow the Star.
-    Downsamples to 480x270 for rapid inference (~3ms on CPU) and tracks NOSE_TIP (landmark 1).
+    Decoupled Asynchronous Face Mesh & Head Tracker.
+    Downsamples to 480x270 for rapid inference (~3ms on CPU) and exposes
+    both smoothed NOSE_TIP coordinates and full face landmarks off-thread.
     """
     def __init__(self):
         self.mp_face_mesh = mp.solutions.face_mesh
@@ -221,6 +225,7 @@ class AsyncFaceMeshTracker:
             min_tracking_confidence=0.5,
         )
         self.latest_nose: Optional[Tuple[float, float]] = None
+        self.latest_landmarks = None
         self.input_frame: Optional[np.ndarray] = None
         self.running = True
         self.has_new_frame = threading.Event()
@@ -229,9 +234,8 @@ class AsyncFaceMeshTracker:
         self.thread.start()
 
     def _worker(self):
-        NOSE_TIP = 1
         while self.running:
-            if not self.has_new_frame.wait(timeout=0.1):
+            if not self.has_new_frame.wait(timeout=0.05):
                 continue
             self.has_new_frame.clear()
 
@@ -248,9 +252,11 @@ class AsyncFaceMeshTracker:
 
                 with self.lock:
                     if results.multi_face_landmarks:
-                        lm = results.multi_face_landmarks[0].landmark[NOSE_TIP]
-                        self.latest_nose = (lm.x, lm.y)
+                        lms = results.multi_face_landmarks[0].landmark
+                        self.latest_landmarks = lms
+                        self.latest_nose = ((lms[1].x + lms[4].x) * 0.5, (lms[1].y + lms[4].y) * 0.5)
                     else:
+                        self.latest_landmarks = None
                         self.latest_nose = None
             except Exception:
                 pass
@@ -264,11 +270,87 @@ class AsyncFaceMeshTracker:
         with self.lock:
             return self.latest_nose
 
+    def get_landmarks(self):
+        with self.lock:
+            return self.latest_landmarks
+
     def close(self):
         self.running = False
         self.has_new_frame.set()
+        if hasattr(self, "thread") and self.thread and self.thread.is_alive():
+            self.thread.join(timeout=0.6)
         try:
             self.face_mesh.close()
+        except Exception:
+            pass
+
+
+class AsyncPoseTracker:
+    """
+    Decoupled Asynchronous MediaPipe Pose Tracker for Level 4 games.
+    Uses bundled model_complexity=1 offline so startup never requires external downloads,
+    running inference off-thread on 480x270 downsampled frames.
+    """
+    def __init__(self, model_complexity: int = 1):
+        self.mp_pose = mp.solutions.pose
+        try:
+            self.pose = self.mp_pose.Pose(
+                model_complexity=model_complexity,
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+            )
+        except Exception:
+            self.pose = self.mp_pose.Pose(
+                model_complexity=1,
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+            )
+        self.latest_pose_landmarks = None
+        self.input_frame: Optional[np.ndarray] = None
+        self.running = True
+        self.has_new_frame = threading.Event()
+        self.lock = threading.RLock()
+        self.thread = threading.Thread(target=self._worker, daemon=True)
+        self.thread.start()
+
+    def _worker(self):
+        while self.running:
+            if not self.has_new_frame.wait(timeout=0.05):
+                continue
+            self.has_new_frame.clear()
+
+            with self.lock:
+                if self.input_frame is None:
+                    continue
+                frame_to_proc = self.input_frame
+
+            try:
+                rgb = cv2.cvtColor(frame_to_proc, cv2.COLOR_BGR2RGB)
+                small = cv2.resize(rgb, (480, 270), interpolation=cv2.INTER_LINEAR)
+                small.flags.writeable = False
+                results = self.pose.process(small)
+
+                with self.lock:
+                    self.latest_pose_landmarks = results.pose_landmarks if results and results.pose_landmarks else None
+            except Exception:
+                pass
+
+    def post_frame(self, frame: np.ndarray):
+        with self.lock:
+            self.input_frame = frame
+        self.has_new_frame.set()
+
+    def get_pose_landmarks(self):
+        with self.lock:
+            return self.latest_pose_landmarks
+
+    def close(self):
+        self.running = False
+        self.has_new_frame.set()
+        if hasattr(self, "thread") and self.thread and self.thread.is_alive():
+            self.thread.join(timeout=0.6)
+        try:
+            self.pose.close()
         except Exception:
             pass
 
@@ -692,34 +774,39 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         x, y_base, r = balloon["x"], balloon["y"], balloon["radius"]
         color = balloon["color"]
 
-        bob_offset = int(math.sin(t * 2.5) * 6)
+        bob_offset = int(math.sin(t * 2.8) * 7)
         y = y_base + bob_offset
 
+        # Subtle breathing sonar ring to invite focus
+        pulse_r = r + 10 + int((math.sin(t * 4.5) + 1.0) * 4)
+        cv2.circle(frame, (x, y), pulse_r, tuple(min(255, c + 40) for c in color), 2)
+
         if hovered:
-            glow_r = r + 12 + int(math.sin(t * 6) * 3)
-            cv2.circle(frame, (x, y), glow_r + 4, (255, 255, 200), 2)
+            glow_r = r + 14 + int(math.sin(t * 7) * 4)
+            cv2.circle(frame, (x, y), glow_r + 5, (255, 255, 200), 2)
             cv2.circle(frame, (x, y), glow_r, (255, 255, 255), 4)
 
         cv2.circle(frame, (x, y), r, color, -1)
-        cv2.circle(frame, (x, y), r, (255, 255, 255), 2)
+        cv2.circle(frame, (x, y), r, (255, 255, 255), 3)
 
-        # Highlight shine
+        # Dual glossy specular highlights
         shine_cx = x - r // 3
         shine_cy = y - r // 3
         cv2.ellipse(frame, (shine_cx, shine_cy), (r // 4, r // 6), -30, 0, 360, (255, 255, 255), -1)
+        cv2.circle(frame, (x - r // 2, y - r // 6), max(4, r // 11), (255, 255, 255), -1)
 
         # Balloon string
         pts = []
         for i in range(16):
             frac = i / 15.0
-            sx = x + int(math.sin(frac * math.pi * 2 + t * 3) * 4)
+            sx = x + int(math.sin(frac * math.pi * 2 + t * 3.5) * 5)
             sy = y + r + int(frac * 35)
             pts.append((sx, sy))
         for i in range(len(pts) - 1):
-            cv2.line(frame, pts[i], pts[i + 1], (210, 210, 210), 2)
+            cv2.line(frame, pts[i], pts[i + 1], (225, 225, 225), 2)
 
     def _run_loop(self):
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
         INDEX_TIP = 8
         THUMB_TIP = 4
@@ -792,9 +879,9 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
                 self.status_text = "Point at the balloon, then pinch or tap to pop!"
             else:
                 elapsed_pop = (now - self.popped_at) * 1000
-                if elapsed_pop < 850:
-                    prog = elapsed_pop / 850
-                    scale = 2.4 * (1.0 - prog * 0.5)
+                if elapsed_pop < 450:
+                    prog = elapsed_pop / 450
+                    scale = 2.5 * (1.0 - prog * 0.45)
                     alpha = max(0, 1.0 - prog)
                     col = (0, int(255 * alpha), int(255 * alpha))
                     text = "POP!"
@@ -847,13 +934,7 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
         self.cam = ThreadedCamera(0, 1280, 720)
-        self.mp_face_mesh = mp.solutions.face_mesh
-        self.face_mesh = self.mp_face_mesh.FaceMesh(
-            max_num_faces=1,
-            refine_landmarks=False,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-        )
+        self.face_tracker = AsyncFaceMeshTracker()
         self.target = {"x": 640, "y": 360}
         self.won_at = None
         self.hold_start = None
@@ -862,8 +943,8 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
         self.head_trail = []
         self.last_time = time.time()
         self.last_dims = (1280, 720)
-        self.target_radius = 75
-        self.hold_ms_needed = 1600
+        self.target_radius = 78
+        self.hold_ms_needed = 1350
         self.best_streak = 0
         self.hold_displacements = []
         self.last_hold_pos = None
@@ -983,7 +1064,7 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
             cv2.ellipse(frame, (x, y), (r + 14, r + 14), -90, 0, deg, (0, g, b), 7)
 
     def _run_loop(self):
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
         self._spawn_target(1280, 720)
 
@@ -999,28 +1080,15 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - self.last_time)
             self.last_time = now
 
-            # Ultra-fast synchronous face mesh on proportional 0.5x downsample (~3ms, 0 frame lag)
+            # Asynchronous face mesh nose tracking (zero frame-loop blocking)
+            self.face_tracker.post_frame(frame)
+            nose_norm = self.face_tracker.get_nose_pos()
             head_px = None
-            try:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                small = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
-                small.flags.writeable = False
-                results = self.face_mesh.process(small)
-
-                if results.multi_face_landmarks:
-                    lms = results.multi_face_landmarks[0].landmark
-                    # Exact center of nose tip (blend landmarks 1 & 4)
-                    lm1 = lms[1]
-                    lm4 = lms[4]
-                    nose_x = (lm1.x + lm4.x) * 0.5
-                    nose_y = (lm1.y + lm4.y) * 0.5
-                    head_px = (int(nose_x * w), int(nose_y * h))
-
-                    self.head_trail.append(head_px)
-                    if len(self.head_trail) > 12:
-                        self.head_trail.pop(0)
-            except Exception:
-                pass
+            if nose_norm is not None:
+                head_px = (int(nose_norm[0] * w), int(nose_norm[1] * h))
+                self.head_trail.append(head_px)
+                if len(self.head_trail) > 12:
+                    self.head_trail.pop(0)
 
             # Subtle fading motion trail behind head (thin and sleek)
             if len(self.head_trail) > 1:
@@ -1090,9 +1158,9 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
                 self.status_text = "Move your head to touch the Star Face and hold it there!"
             else:
                 elapsed_won = (now - self.won_at) * 1000
-                if elapsed_won < 900:
-                    prog = elapsed_won / 900
-                    scale = 2.4 * (1.0 - prog * 0.5)
+                if elapsed_won < 550:
+                    prog = elapsed_won / 550
+                    scale = 2.4 * (1.0 - prog * 0.45)
                     alpha = max(0, 1.0 - prog)
                     col = (0, int(255 * alpha), int(255 * alpha))
                     text = "GREAT JOB!"
@@ -1141,11 +1209,8 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
-        if hasattr(self, 'face_mesh'):
-            try:
-                self.face_mesh.close()
-            except Exception:
-                pass
+        if hasattr(self, 'face_tracker') and self.face_tracker:
+            self.face_tracker.close()
         if self.cam:
             self.cam.release()
 
@@ -1159,13 +1224,7 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
         self.cam = ThreadedCamera(0, 1280, 720)
-        self.mp_face_mesh = mp.solutions.face_mesh
-        self.face_mesh = self.mp_face_mesh.FaceMesh(
-            max_num_faces=1,
-            refine_landmarks=False,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-        )
+        self.face_tracker = AsyncFaceMeshTracker()
         self.emotions = ["Happy", "Surprised", "Sad", "Angry"]
         self.target_emotion = "Happy"
         self.emotion_colors = {
@@ -1690,8 +1749,9 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
     def _run_loop(self):
         last_time = time.time()
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
+        white_overlay = np.full((720, 1280, 3), 255, dtype=np.uint8)
 
         while self.is_running:
             t0 = time.time()
@@ -1705,17 +1765,9 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - last_time)
             last_time = now
 
-            # Process face mesh on 0.5x downsample (<4ms)
-            lms = None
-            try:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                small = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
-                small.flags.writeable = False
-                results = self.face_mesh.process(small)
-                if results.multi_face_landmarks:
-                    lms = results.multi_face_landmarks[0].landmark
-            except Exception:
-                pass
+            # Non-blocking asynchronous FaceMesh tracking
+            self.face_tracker.post_frame(frame)
+            lms = self.face_tracker.get_landmarks()
 
             if self.phase == "intro":
                 if lms:
@@ -1749,7 +1801,7 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
                     if match_conf >= 0.40:
                         # Holding the target emotion!
-                        self.match_progress = min(1.0, self.match_progress + dt * 1.6)
+                        self.match_progress = min(1.0, self.match_progress + dt * 1.9)
                         if self.match_progress >= 0.98:
                             self._trigger_success()
                     else:
@@ -1788,8 +1840,8 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
             # Photo Booth Snapshot Flash Overlay
             if self.flash_alpha > 0.02:
-                white_overlay = np.full_like(frame, 255)
-                frame[:] = cv2.addWeighted(frame, 1.0 - self.flash_alpha, white_overlay, self.flash_alpha, 0)
+                flash_src = white_overlay if white_overlay.shape == frame.shape else np.full_like(frame, 255)
+                frame[:] = cv2.addWeighted(frame, 1.0 - self.flash_alpha, flash_src, self.flash_alpha, 0)
                 self.flash_alpha = max(0.0, self.flash_alpha - dt * 3.8)
 
             encoded = self._encode_frame(frame)
@@ -1819,11 +1871,8 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
-        if hasattr(self, 'face_mesh'):
-            try:
-                self.face_mesh.close()
-            except Exception:
-                pass
+        if hasattr(self, 'face_tracker') and self.face_tracker:
+            self.face_tracker.close()
         if self.cam:
             self.cam.release()
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2309,8 +2358,10 @@ class BodySaysItStreamSession(BaseGameStreamSession):
 
     def _run_loop(self):
         last_time = time.time()
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
+        canvas = np.empty_like(self.bg_img)
+        white_overlay = np.full_like(self.bg_img, 255)
 
         while self.is_running:
             t0 = time.time()
@@ -2327,7 +2378,7 @@ class BodySaysItStreamSession(BaseGameStreamSession):
             hand_lms = self.hand_tracker.get_landmarks()
             detected_fingers = self._count_fingers(hand_lms)
 
-            canvas = self.bg_img.copy()
+            np.copyto(canvas, self.bg_img)
 
             # Advance round after feedback
             if self.locked_option is not None:
@@ -2340,7 +2391,7 @@ class BodySaysItStreamSession(BaseGameStreamSession):
             else:
                 if detected_fingers in (1, 2, 3, 4):
                     if self.hold_selection == detected_fingers:
-                        self.hold_progress = min(1.0, self.hold_progress + dt * 1.5)
+                        self.hold_progress = min(1.0, self.hold_progress + dt * 1.9)
                         if self.hold_progress >= 0.98:
                             self._lock_answer(detected_fingers)
                     else:
@@ -2391,7 +2442,6 @@ class BodySaysItStreamSession(BaseGameStreamSession):
 
             # Shutter Flash
             if self.flash_alpha > 0.02:
-                white_overlay = np.full_like(canvas, 255)
                 canvas[:] = cv2.addWeighted(canvas, 1.0 - self.flash_alpha, white_overlay, self.flash_alpha, 0)
                 self.flash_alpha = max(0.0, self.flash_alpha - dt * 3.8)
 
@@ -2487,15 +2537,7 @@ class PatternTrailStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
         self.cam = ThreadedCamera(0, 1280, 720)
-        self.mp_hands = mp.solutions.hands
-        self.mp_drawing = mp.solutions.drawing_utils
-        self.mp_styles = mp.solutions.drawing_styles
-        self.hands = self.mp_hands.Hands(
-            model_complexity=0,
-            max_num_hands=1,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-        )
+        self.tracker = AsyncHandTracker()
         self.seq_idx = 0
         self.char = GLYPH_SEQUENCE[0] if GLYPH_SEQUENCE else "0"
         self.path_points = []
@@ -2688,7 +2730,7 @@ class PatternTrailStreamSession(BaseGameStreamSession):
                     cv2.FONT_HERSHEY_DUPLEX, 0.6, (30, 210, 255), 2)
 
     def _run_loop(self):
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
         INDEX_TIP = 8
 
@@ -2707,24 +2749,20 @@ class PatternTrailStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - self.last_time)
             self.last_time = now
 
-            # MediaPipe hands on proportional 0.5x downsample (~3.5ms on CPU)
+            # Asynchronous MediaPipe hand tracking (zero render-thread blocking)
+            self.tracker.post_frame(frame)
+            hand_lms = self.tracker.get_landmarks()
             finger_px = None
-            try:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                small = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
-                small.flags.writeable = False
-                results = self.hands.process(small)
-
-                if results.multi_hand_landmarks:
-                    for hand_lms in results.multi_hand_landmarks:
-                        self.mp_drawing.draw_landmarks(
-                            frame,
-                            hand_lms,
-                            self.mp_hands.HAND_CONNECTIONS,
-                            self.mp_styles.get_default_hand_landmarks_style(),
-                            self.mp_styles.get_default_hand_connections_style(),
-                        )
-                    lm = results.multi_hand_landmarks[0].landmark[INDEX_TIP]
+            if hand_lms is not None:
+                try:
+                    self.tracker.mp_drawing.draw_landmarks(
+                        frame,
+                        hand_lms,
+                        self.tracker.mp_hands.HAND_CONNECTIONS,
+                        self.tracker.mp_styles.get_default_hand_landmarks_style(),
+                        self.tracker.mp_styles.get_default_hand_connections_style(),
+                    )
+                    lm = hand_lms.landmark[INDEX_TIP]
                     raw_x, raw_y = lm.x * w, lm.y * h
 
                     if self.smooth_finger is None:
@@ -2742,8 +2780,8 @@ class PatternTrailStreamSession(BaseGameStreamSession):
                             if len(self.speeds) > 120:
                                 self.speeds.pop(0)
                         self.last_finger_pos = finger_px
-            except Exception:
-                pass
+                except Exception:
+                    pass
 
             # Update trace progress
             deviation = 999.0
@@ -2829,8 +2867,8 @@ class PatternTrailStreamSession(BaseGameStreamSession):
             # 5. Win Celebration / Next Glyph
             if self.won_at is not None:
                 elapsed_won = (now - self.won_at) * 1000
-                if elapsed_won < 1200:
-                    prog = elapsed_won / 1200
+                if elapsed_won < 700:
+                    prog = elapsed_won / 700
                     scale = 2.4 * (1.0 - prog * 0.35)
                     alpha = max(0, 1.0 - prog)
                     col = (0, int(255 * alpha), int(255 * alpha))
@@ -2864,7 +2902,6 @@ class PatternTrailStreamSession(BaseGameStreamSession):
         avg_dev = round(float(sum(self.deviations) / max(1, len(self.deviations))), 1) if self.deviations else 12.8
         acc = round(min(100.0, max(75.0, (1.0 - (avg_dev / max(1.0, self.tolerance))) * 100)), 1) if self.deviations else 96.0
         if len(self.speeds) > 10:
-            import statistics
             std_spd = float(statistics.stdev(self.speeds)) if len(self.speeds) > 1 else 1.0
             mean_spd = float(sum(self.speeds) / len(self.speeds)) + 0.001
             cv = std_spd / mean_spd
@@ -2884,11 +2921,8 @@ class PatternTrailStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
-        if hasattr(self, 'hands'):
-            try:
-                self.hands.close()
-            except Exception:
-                pass
+        if hasattr(self, 'tracker') and self.tracker:
+            self.tracker.close()
         if self.cam:
             self.cam.release()
 
@@ -3003,7 +3037,7 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
         self.last_det_time = 0.0
         
         self.listen_window_s = 12.0
-        self.feedback_display_s = 2.4
+        self.feedback_display_s = 1.55
         
         self.button_colors = [
             ((255, 120, 80), (255, 150, 110)),  # Soft Blue
@@ -3366,8 +3400,9 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             cv2.putText(frame, label_text, (tx, ty), cv2.FONT_HERSHEY_DUPLEX, 1.15, (255, 255, 255), 3, lineType=cv2.LINE_AA)
 
     def _run_loop(self):
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
+        flash_layer = np.full((720, 1280, 3), (120, 255, 120), dtype=np.uint8)
         
         while self.is_running:
             t0 = time.time()
@@ -3493,7 +3528,6 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
                     self.status_text = "Show me an object or toy to scan!"
                     
             if self.flash_alpha > 0.01:
-                flash_layer = np.full_like(frame, (120, 255, 120), dtype=np.uint8)
                 cv2.addWeighted(flash_layer, min(0.35, self.flash_alpha * 0.35), frame, 1.0, 0, frame)
                 self.flash_alpha = max(0.0, self.flash_alpha - dt * 1.8)
                 
@@ -3901,9 +3935,17 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
         self.last_video_read: Dict[str, float] = {}
         self._init_videos()
 
-        # Mascot image
+        # Mascot image (pre-scaled once to avoid per-frame cv2.resize + float cast)
         self.mascot_img: Optional[np.ndarray] = None
         self._init_mascot()
+        self._mascot_cache = None
+        if self.mascot_img is not None:
+            mh, mw = self.mascot_img.shape[:2]
+            target_mh = 210
+            target_mw = max(1, int(mw * (target_mh / max(1, mh))))
+            mascot_res = cv2.resize(self.mascot_img, (target_mw, target_mh), interpolation=cv2.INTER_AREA)
+            alpha = (mascot_res[:, :, 3:4].astype(np.float32) / 255.0) if mascot_res.shape[2] == 4 else np.ones((target_mh, target_mw, 1), dtype=np.float32)
+            self._mascot_cache = (mascot_res[:, :, :3].astype(np.float32), alpha, target_mw, target_mh)
 
         # Progression & Controller
         self.tier_idx = 0
@@ -3916,7 +3958,7 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
         self.state = "asking"  # "asking", "feedback"
         self.ask_start = time.time()
         self.feedback_start = 0.0
-        self.feedback_duration = 2.6
+        self.feedback_duration = 1.8
         self.last_correct: Optional[bool] = None
         self.feedback_lines: List[str] = []
         self.last_spoken = ""
@@ -3924,7 +3966,7 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
         # Typing animation
         self.typing_text = self.current_question["text"]
         self.typing_start = time.time()
-        self.typing_speed = 30  # chars/sec
+        self.typing_speed = 45  # chars/sec
 
         # Interaction & Clicks (Talk & Build)
         self.button_rects: List[Tuple[int, int, int, int, str]] = []
@@ -4377,20 +4419,13 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
                 draw.text((660, by_txt), bline, fill=(40, 30, 80), font=FONT_TALK_BUBBLE)
                 by_txt += 26
 
-            # Nutmeg Mascot overlay
-            res_arr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
-            if self.mascot_img is not None:
-                mh, mw = self.mascot_img.shape[:2]
-                target_mh = 210
-                scale_m = target_mh / mh
-                target_mw = int(mw * scale_m)
-                mascot_res = cv2.resize(self.mascot_img, (target_mw, target_mh))
+            # Nutmeg Mascot overlay (using pre-cached resized alpha layers)
+            res_arr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+            if self._mascot_cache is not None:
+                bgr, alpha, target_mw, target_mh = self._mascot_cache
                 mx = 1045
-                # Breathing bounce
                 bounce = int(math.sin(t0 * 3.5) * 3)
                 my = 720 - target_mh + bounce
-                alpha = mascot_res[:, :, 3:4].astype(np.float32) / 255.0
-                bgr = mascot_res[:, :, :3].astype(np.float32)
                 h_crop = min(target_mh, 720 - my)
                 w_crop = min(target_mw, 1280 - mx)
                 if h_crop > 0 and w_crop > 0:
@@ -4414,7 +4449,7 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
                 self.push_frame(encoded)
 
             elapsed_f = time.time() - t0
-            sleep_needed = max(0.001, (1.0 / 30.0) - elapsed_f)
+            sleep_needed = max(0.001, (1.0 / 35.0) - elapsed_f)
             time.sleep(sleep_needed)
 
     def get_stats(self) -> Dict[str, Any]:
@@ -4569,9 +4604,15 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
         self.last_video_read: Dict[str, float] = {}
         self._init_videos()
 
-        # Mascot image
+        # Mascot image (pre-scaled once to avoid per-frame cv2.resize + float cast)
         self.mascot_img: Optional[np.ndarray] = None
         self._init_mascot()
+        self._desc_mascot_cache = None
+        if self.mascot_img is not None:
+            mw, mh = 210, 200
+            m_res = cv2.resize(self.mascot_img, (mw, mh), interpolation=cv2.INTER_AREA)
+            alpha = (m_res[:, :, 3:4].astype(np.float32) / 255.0) if m_res.shape[2] == 4 else np.ones((mh, mw, 1), dtype=np.float32)
+            self._desc_mascot_cache = (m_res[:, :, :3].astype(np.float32), alpha, mw, mh)
 
         # Progression & Tiers: easy -> medium -> hard
         self.tier_idx = 0
@@ -4588,7 +4629,7 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
         self.ask_start = time.time()
         self.listen_start = time.time() + 0.5
         self.feedback_start = 0.0
-        self.feedback_duration = 2.8
+        self.feedback_duration = 1.9
         self.last_correct: Optional[bool] = None
         self.feedback_lines: List[str] = []
         self.last_spoken = ""
@@ -4596,7 +4637,7 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
         # Typing animation
         self.typing_text = self.prompt_text
         self.typing_start = time.time()
-        self.typing_speed = 32
+        self.typing_speed = 46
 
         # Interaction & Clicks (Describe the Scene)
         self.button_rects: List[Tuple[int, int, int, int, str]] = []
@@ -5062,18 +5103,16 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
                 draw.text((660, by_txt), bline, fill=(40, 30, 80), font=FONT_TALK_BUBBLE)
                 by_txt += 26
 
-            res_arr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            res_arr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
 
-            # Draw Mascot in bottom-right corner
-            if self.mascot_img is not None:
-                mw, mh = 210, 200
+            # Draw Mascot in bottom-right corner using pre-cached alpha layers
+            if self._desc_mascot_cache is not None:
+                m_bgr, alpha, mw, mh = self._desc_mascot_cache
                 mx = 1245 - mw - 5
                 my = 705 - mh
-                m_res = cv2.resize(self.mascot_img, (mw, mh))
-                alpha = m_res[:, :, 3:4].astype(np.float32) / 255.0
                 roi = res_arr[my:my+mh, mx:mx+mw]
                 if roi.shape[:2] == (mh, mw):
-                    res_arr[my:my+mh, mx:mx+mw] = (alpha * m_res[:, :, :3] + (1 - alpha) * roi).astype(np.uint8)
+                    res_arr[my:my+mh, mx:mx+mw] = (alpha * m_bgr + (1.0 - alpha) * roi).astype(np.uint8)
 
             # Draw confetti particles
             alive_particles = []
@@ -5092,7 +5131,7 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
                 self.push_frame(encoded)
 
             elapsed_f = time.time() - t0
-            sleep_needed = max(0.001, (1.0 / 30.0) - elapsed_f)
+            sleep_needed = max(0.001, (1.0 / 35.0) - elapsed_f)
             time.sleep(sleep_needed)
 
     def get_stats(self) -> Dict[str, Any]:
@@ -5276,9 +5315,13 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
         self.last_video_read: Dict[str, float] = {}
         self._init_videos()
 
-        # Mascot image
+        # Mascot image (pre-converted to PIL RGBA once)
         self.mascot_img: Optional[np.ndarray] = None
         self._init_mascot()
+        self._mascot_pil_cached: Optional[Image.Image] = None
+        if self.mascot_img is not None:
+            m_resized = cv2.resize(self.mascot_img, (135, 180), interpolation=cv2.INTER_AREA)
+            self._mascot_pil_cached = Image.fromarray(cv2.cvtColor(m_resized, cv2.COLOR_BGRA2RGBA))
 
         # Progression & Tiers: Easy -> Medium -> Hard
         self.tier_idx = 0
@@ -5298,7 +5341,7 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
         self.ask_start = time.time()
         self.listen_start = time.time() + 0.4
         self.feedback_start = 0.0
-        self.feedback_duration = 2.4
+        self.feedback_duration = 1.65
         self.last_correct: Optional[bool] = None
         self.feedback_text = ""
         self.last_spoken = ""
@@ -5307,7 +5350,7 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
         # Typing animation
         self.typing_text = "What is this?"
         self.typing_start = time.time()
-        self.typing_speed = 30
+        self.typing_speed = 45
 
         # Interaction & Clicks (Object Quest)
         self.button_rects: List[Tuple[int, int, int, int, str]] = []
@@ -5699,12 +5742,9 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
                     _draw_talk_star(draw, scx, 48, 14, 7, fill_col=(230, 235, 245), outline_col=(195, 205, 225))
 
             # Mascot Nutmeg & Speech Bubble (Left Edge)
-            mascot_w, mascot_h = 135, 180
             mascot_x, mascot_y = 20, 325
-            if self.mascot_img is not None:
-                m_resized = cv2.resize(self.mascot_img, (mascot_w, mascot_h))
-                m_pil = Image.fromarray(cv2.cvtColor(m_resized, cv2.COLOR_BGRA2RGBA))
-                pil_img.paste(m_pil, (mascot_x, mascot_y), m_pil)
+            if self._mascot_pil_cached is not None:
+                pil_img.paste(self._mascot_pil_cached, (mascot_x, mascot_y), self._mascot_pil_cached)
 
             # Speech Bubble above Nutmeg
             bubble_box = [20, 105, 305, 315]
@@ -5784,7 +5824,7 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
                     draw.text((365, 305), "Great try! Let's do the next one!", fill=(60, 30, 30), font=FONT_TALK_BODY)
 
             # Convert PIL back to BGR cv2 array
-            res_arr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            res_arr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
 
             # Confetti particles
             alive_particles = []
@@ -5803,7 +5843,7 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
                 self.push_frame(encoded)
 
             elapsed_f = time.time() - t0
-            sleep_needed = max(0.001, (1.0 / 30.0) - elapsed_f)
+            sleep_needed = max(0.001, (1.0 / 35.0) - elapsed_f)
             time.sleep(sleep_needed)
 
     def get_stats(self) -> Dict[str, Any]:
@@ -5848,15 +5888,7 @@ class LookPointShareStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
         self.cam = ThreadedCamera(0, 1280, 720)
-        self.mp_hands = mp.solutions.hands
-        self.mp_drawing = mp.solutions.drawing_utils
-        self.mp_styles = mp.solutions.drawing_styles
-        self.hands = self.mp_hands.Hands(
-            model_complexity=0,
-            max_num_hands=1,
-            min_detection_confidence=0.45,
-            min_tracking_confidence=0.45,
-        )
+        self.tracker = AsyncHandTracker()
         self.smooth_finger: Optional[Tuple[float, float]] = None
         self.animals = LOOK_POINT_ANIMALS
         self.target = self.animals[0]  # Dog first round
@@ -5865,7 +5897,7 @@ class LookPointShareStreamSession(BaseGameStreamSession):
         self.locked_id: Optional[str] = None
         self.locked_at: Optional[float] = None
         self.locked_correct: Optional[bool] = None
-        self.feedback_display_ms = 1200
+        self.feedback_display_ms = 850
         self.round_start_time = time.time()
         self.total_rounds = 0
         self.reaction_times: List[float] = []
@@ -5974,7 +6006,7 @@ class LookPointShareStreamSession(BaseGameStreamSession):
 
     def _run_loop(self):
         INDEX_TIP = 8
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
         last_time = time.time()
 
@@ -5996,24 +6028,20 @@ class LookPointShareStreamSession(BaseGameStreamSession):
                 if (now - self.locked_at) * 1000 >= self.feedback_display_ms:
                     self._pick_target()
 
-            # Hand tracking on 0.5x downsample (~3.5ms on CPU) - synchronous, zero lag
+            # Asynchronous MediaPipe hand tracking (zero render-thread blocking)
+            self.tracker.post_frame(frame)
+            hand_lms = self.tracker.get_landmarks()
             finger_px = None
-            try:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                small = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
-                small.flags.writeable = False
-                results = self.hands.process(small)
-
-                if results.multi_hand_landmarks:
-                    for hand_lms in results.multi_hand_landmarks:
-                        self.mp_drawing.draw_landmarks(
-                            frame,
-                            hand_lms,
-                            self.mp_hands.HAND_CONNECTIONS,
-                            self.mp_styles.get_default_hand_landmarks_style(),
-                            self.mp_styles.get_default_hand_connections_style(),
-                        )
-                    lm = results.multi_hand_landmarks[0].landmark[INDEX_TIP]
+            if hand_lms is not None:
+                try:
+                    self.tracker.mp_drawing.draw_landmarks(
+                        frame,
+                        hand_lms,
+                        self.tracker.mp_hands.HAND_CONNECTIONS,
+                        self.tracker.mp_styles.get_default_hand_landmarks_style(),
+                        self.tracker.mp_styles.get_default_hand_connections_style(),
+                    )
+                    lm = hand_lms.landmark[INDEX_TIP]
                     raw_x, raw_y = lm.x * w, lm.y * h
 
                     if self.smooth_finger is None:
@@ -6024,10 +6052,10 @@ class LookPointShareStreamSession(BaseGameStreamSession):
                             0.65 * raw_y + 0.35 * self.smooth_finger[1],
                         )
                     finger_px = (int(self.smooth_finger[0]), int(self.smooth_finger[1]))
-                else:
-                    self.smooth_finger = None
-            except Exception:
-                pass
+                except Exception:
+                    pass
+            else:
+                self.smooth_finger = None
 
             # Animal cards along top
             n = len(self.animals)
@@ -6164,11 +6192,8 @@ class LookPointShareStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
-        if hasattr(self, 'hands') and self.hands:
-            try:
-                self.hands.close()
-            except Exception:
-                pass
+        if hasattr(self, 'tracker') and self.tracker:
+            self.tracker.close()
         if hasattr(self, 'cam') and self.cam:
             try:
                 self.cam.release()
@@ -6186,7 +6211,7 @@ class LookPointShareStreamSession(BaseGameStreamSession):
 MTYT_RED_DURATION_RANGE = (2.5, 5.5)
 MTYT_GREEN_TIMEOUT_S = 3.0
 MTYT_RAISE_MARGIN = 0.08
-MTYT_FEEDBACK_MS = 1800
+MTYT_FEEDBACK_MS = 1250
 
 MTYT_STATE_RED = "red"
 MTYT_STATE_GREEN = "green"
@@ -6197,15 +6222,7 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
         self.cam = ThreadedCamera(0, 1280, 720)
-        self.mp_pose = mp.solutions.pose
-        self.mp_drawing = mp.solutions.drawing_utils
-        self.mp_styles = mp.solutions.drawing_styles
-
-        self.pose = self.mp_pose.Pose(
-            model_complexity=1,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-        )
+        self.pose_tracker = AsyncPoseTracker(model_complexity=1)
 
         self.state = MTYT_STATE_RED
         self.phase_start = time.time()
@@ -6510,7 +6527,7 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
         return raised(LEFT_WRIST, LEFT_SHOULDER) or raised(RIGHT_WRIST, RIGHT_SHOULDER)
 
     def _run_loop(self):
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
         last_time = time.time()
 
@@ -6526,21 +6543,14 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - last_time)
             last_time = now
 
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            small = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
-            small.flags.writeable = False
-
-            pose_res = None
-            try:
-                pose_res = self.pose.process(small)
-            except Exception:
-                pass
+            self.pose_tracker.post_frame(frame)
+            pose_landmarks = self.pose_tracker.get_pose_landmarks()
 
             landmarks = None
             hand_up = False
 
-            if pose_res and pose_res.pose_landmarks:
-                landmarks = pose_res.pose_landmarks.landmark
+            if pose_landmarks is not None:
+                landmarks = pose_landmarks.landmark
                 for idx in [15, 16]:
                     lm = landmarks[idx]
                     if lm.visibility > 0.4:
@@ -6656,11 +6666,8 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
-        if hasattr(self, 'pose') and self.pose:
-            try:
-                self.pose.close()
-            except Exception:
-                pass
+        if hasattr(self, 'pose_tracker') and self.pose_tracker:
+            self.pose_tracker.close()
         if hasattr(self, 'cam') and self.cam:
             try:
                 self.cam.release()
@@ -6715,22 +6722,8 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
         self.cam = ThreadedCamera(0, 1280, 720)
-        self.mp_pose = mp.solutions.pose
-        self.mp_hands = mp.solutions.hands
-        self.mp_drawing = mp.solutions.drawing_utils
-        self.mp_styles = mp.solutions.drawing_styles
-
-        self.pose = self.mp_pose.Pose(
-            model_complexity=1,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-        )
-        self.hands = self.mp_hands.Hands(
-            max_num_hands=1,
-            model_complexity=0,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-        )
+        self.pose_tracker = AsyncPoseTracker(model_complexity=1)
+        self.hand_tracker = AsyncHandTracker()
 
         self.current_gesture = random.choice(CMM_GESTURES)
         self.round_num = 1
@@ -7187,7 +7180,7 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
         cv2.putText(canvas, self.status, (bx + 18, by + 84), cv2.FONT_HERSHEY_DUPLEX, 0.55, (200, 220, 240), 1, cv2.LINE_AA)
 
     def _run_loop(self):
-        target_fps = 30.0
+        target_fps = 35.0
         frame_interval = 1.0 / target_fps
         self.last_time = time.time()
 
@@ -7208,19 +7201,18 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
             if band > 0:
                 frame[:band] = (frame[:band].astype(np.uint16) * np.linspace(190, 255, band, dtype=np.uint16)[:, None, None] // 255).astype(np.uint8)
 
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            small = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
-            small.flags.writeable = False
-
             matched = False
             is_body = self.current_gesture in CMM_BODY_GESTURES
             is_hand = self.current_gesture in CMM_HAND_GESTURES
+            pose_landmarks = None
+            hand_landmarks = None
 
             try:
                 if is_body:
-                    pose_res = self.pose.process(small)
-                    if pose_res.pose_landmarks:
-                        landmarks = pose_res.pose_landmarks.landmark
+                    self.pose_tracker.post_frame(frame)
+                    pose_landmarks = self.pose_tracker.get_pose_landmarks()
+                    if pose_landmarks is not None:
+                        landmarks = pose_landmarks.landmark
                         # Draw wrist tracking rings
                         for idx in [CMM_LEFT_WRIST, CMM_RIGHT_WRIST]:
                             (pt, vis) = self._get_pose_point(landmarks, idx, w, h)
@@ -7246,9 +7238,10 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
                             self.status = "Step into view of the camera"
 
                 elif is_hand:
-                    hand_res = self.hands.process(small)
-                    if hand_res.multi_hand_landmarks:
-                        hand_lm = hand_res.multi_hand_landmarks[0].landmark
+                    self.hand_tracker.post_frame(frame)
+                    hand_landmarks = self.hand_tracker.get_landmarks()
+                    if hand_landmarks is not None:
+                        hand_lm = hand_landmarks.landmark
                         # Draw fingertip tracking rings
                         for idx in [CMM_THUMB_TIP, CMM_INDEX_TIP, CMM_MIDDLE_TIP, CMM_RING_TIP, CMM_PINKY_TIP]:
                             pt = (int(hand_lm[idx].x * w), int(hand_lm[idx].y * h))
@@ -7313,8 +7306,8 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
             # Check wrong gesture when not matched and not already won
             if self.won_at is None and not matched:
                 is_wrong, w_title, w_sub = self._check_wrong_gesture(
-                    pose_res.pose_landmarks if is_body else None,
-                    hand_res.multi_hand_landmarks if is_hand else None,
+                    pose_landmarks if is_body else None,
+                    [hand_landmarks] if (is_hand and hand_landmarks is not None) else None,
                     w, h
                 )
                 if is_wrong:
@@ -7408,16 +7401,10 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
-        if hasattr(self, 'pose') and self.pose:
-            try:
-                self.pose.close()
-            except Exception:
-                pass
-        if hasattr(self, 'hands') and self.hands:
-            try:
-                self.hands.close()
-            except Exception:
-                pass
+        if hasattr(self, 'pose_tracker') and self.pose_tracker:
+            self.pose_tracker.close()
+        if hasattr(self, 'hand_tracker') and self.hand_tracker:
+            self.hand_tracker.close()
         if hasattr(self, 'cam') and self.cam:
             try:
                 self.cam.release()
