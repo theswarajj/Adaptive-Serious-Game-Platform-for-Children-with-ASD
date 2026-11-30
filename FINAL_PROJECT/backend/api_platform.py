@@ -229,14 +229,16 @@ def api_login(req: LoginRequest):
     # If student, find student ID
     student_id = None
     class_id = None
-    avatar = "default"
+    user_keys = user.keys()
+    avatar = user["avatar"] if "avatar" in user_keys and user["avatar"] else "default"
     if user["role"] == "student":
         cur.execute("SELECT id, class_id, avatar FROM students WHERE user_id = ?", (user["id"],))
         stu = cur.fetchone()
         if stu:
             student_id = stu["id"]
             class_id = stu["class_id"]
-            avatar = stu["avatar"]
+            if stu["avatar"]:
+                avatar = stu["avatar"]
         else:
             student_id = "STU-1001"
     elif user["role"] == "parent":
@@ -922,7 +924,85 @@ class UpdateParentProfileRequest(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     relationship: Optional[str] = None
+    avatar: Optional[str] = None
     password: Optional[str] = None
+
+
+class UpdateStudentSelfProfileRequest(BaseModel):
+    full_name: Optional[str] = None
+    avatar: Optional[str] = None
+    age: Optional[int] = None
+    learning_objectives: Optional[str] = None
+    support_requirements: Optional[str] = None
+
+
+class UpdateTeacherProfileRequest(BaseModel):
+    display_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    avatar: Optional[str] = None
+
+
+@router.get("/teacher/profile")
+def api_get_teacher_profile(authorization: Optional[str] = Header(None)):
+    """Retrieve editable educator profile and DP metadata."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    user = get_current_user_optional(authorization)
+    t_id = user["sub"] if user and user.get("role") == "teacher" else None
+    if t_id:
+        cur.execute("SELECT id, username, display_name, email, phone, avatar, role FROM users WHERE id = ?", (t_id,))
+    else:
+        cur.execute("SELECT id, username, display_name, email, phone, avatar, role FROM users WHERE role = 'teacher' LIMIT 1")
+    row = cur.fetchone()
+    conn.close()
+    if not row:
+        return {
+            "id": "usr-teacher-01",
+            "username": "teacher",
+            "display_name": "Ms. Sarah Wilson",
+            "email": "sarah.wilson@skillspark.edu",
+            "phone": "+1 (555) 390-1122",
+            "avatar": "preset:educator",
+            "role": "teacher",
+        }
+    return dict(row)
+
+
+@router.put("/teacher/profile")
+def api_update_teacher_profile(req: UpdateTeacherProfileRequest, authorization: Optional[str] = Header(None)):
+    """Update educator display name, contact details, or DP."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    user = get_current_user_optional(authorization)
+    t_id = user["sub"] if user and user.get("role") == "teacher" else None
+    if not t_id:
+        cur.execute("SELECT id FROM users WHERE role = 'teacher' LIMIT 1")
+        row = cur.fetchone()
+        t_id = row["id"] if row else "usr-teacher-01"
+
+    updates = []
+    params = []
+    if req.display_name is not None and req.display_name.strip():
+        updates.append("display_name = ?")
+        params.append(req.display_name.strip())
+    if req.email is not None:
+        updates.append("email = ?")
+        params.append(req.email.strip())
+    if req.phone is not None:
+        updates.append("phone = ?")
+        params.append(req.phone.strip())
+    if req.avatar is not None:
+        updates.append("avatar = ?")
+        params.append(req.avatar)
+
+    if updates:
+        updates.append("updated_at = datetime('now')")
+        params.append(t_id)
+        cur.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
+        conn.commit()
+    conn.close()
+    return {"success": True, "message": "Educator profile updated"}
 
 
 @router.get("/parent/profile")
@@ -933,16 +1013,16 @@ def api_get_parent_profile(parent_id: Optional[str] = None, authorization: Optio
     user = get_current_user_optional(authorization)
     p_id = parent_id or (user["sub"] if user and user.get("role") == "parent" else "parent-user")
 
-    cur.execute("SELECT id, username, display_name, email, phone, role, created_at FROM users WHERE id = ?", (p_id,))
+    cur.execute("SELECT id, username, display_name, email, phone, avatar, role, created_at FROM users WHERE id = ?", (p_id,))
     parent_row = cur.fetchone()
     if not parent_row:
         # Fallback to demo parent
-        cur.execute("SELECT id, username, display_name, email, phone, role, created_at FROM users WHERE role = 'parent' LIMIT 1")
+        cur.execute("SELECT id, username, display_name, email, phone, avatar, role, created_at FROM users WHERE role = 'parent' LIMIT 1")
         parent_row = cur.fetchone()
 
     parent_data = dict(parent_row) if parent_row else {
         "id": "parent-user", "username": "parent", "display_name": "Elena Miller (Parent)",
-        "email": "elena.miller@example.com", "phone": "+1 (555) 234-5678", "role": "parent"
+        "email": "elena.miller@example.com", "phone": "+1 (555) 234-5678", "avatar": "preset:guardian", "role": "parent"
     }
 
     cur.execute("""
@@ -1001,6 +1081,9 @@ def api_update_parent_profile(req: UpdateParentProfileRequest, parent_id: Option
     if req.phone:
         updates.append("phone = ?")
         params.append(req.phone.strip())
+    if req.avatar is not None:
+        updates.append("avatar = ?")
+        params.append(req.avatar)
     if req.password:
         updates.append("password_hash = ?")
         params.append(hash_password(req.password))
@@ -1016,6 +1099,62 @@ def api_update_parent_profile(req: UpdateParentProfileRequest, parent_id: Option
     conn.commit()
     conn.close()
     return {"success": True, "message": "Parent profile updated successfully"}
+
+
+def _enrich_parent_child_record(cur, ch: dict, notif_parent_id: Optional[str] = None) -> dict:
+    ch["student_id"] = ch["id"]
+    cur.execute("SELECT * FROM game_assignments WHERE student_id = ? ORDER BY sequence_order ASC", (ch["id"],))
+    ch["assignments"] = [dict(a) for a in cur.fetchall()]
+    ch["assigned_games"] = ch["assignments"]
+
+    cur.execute("""
+        SELECT notes, date FROM teacher_observations
+        WHERE student_id = ? ORDER BY created_at DESC LIMIT 1
+    """, (ch["id"],))
+    t_note = cur.fetchone()
+    ch["latest_teacher_note"] = dict(t_note) if t_note else None
+
+    cur.execute("""
+        SELECT * FROM parent_recommendations
+        WHERE student_id = ? AND status != 'dismissed'
+        ORDER BY teacher_approved DESC, created_at DESC LIMIT 4
+    """, (ch["id"],))
+    ch["parent_recommendations"] = [dict(pr) for pr in cur.fetchall()]
+
+    if notif_parent_id:
+        cur.execute("""
+            SELECT * FROM notifications
+            WHERE user_id = ?
+            ORDER BY is_read ASC, created_at DESC LIMIT 8
+        """, (notif_parent_id,))
+    else:
+        cur.execute("SELECT * FROM notifications ORDER BY is_read ASC, created_at DESC LIMIT 6")
+    ch["notifications"] = [dict(nf) for nf in cur.fetchall()]
+
+    cur.execute("""
+        SELECT gs.*, pm.metrics_json
+        FROM game_sessions gs
+        LEFT JOIN performance_metrics pm ON gs.id = pm.session_id
+        WHERE gs.child_id IN (?, 'demo-child')
+        ORDER BY gs.started_at DESC LIMIT 25
+    """, (ch["id"],))
+    sh_rows = []
+    for s_row in cur.fetchall():
+        sd = dict(s_row)
+        if sd.get("metrics_json"):
+            try:
+                sd["metrics"] = json.loads(sd["metrics_json"])
+            except Exception:
+                sd["metrics"] = {}
+        sh_rows.append(sd)
+    ch["session_history"] = sh_rows
+
+    _ensure_band_table(cur)
+    cur.execute("SELECT * FROM student_band_certificates WHERE student_id = ?", (ch["id"],))
+    bc_row = cur.fetchone()
+    if bc_row:
+        ch["band_certificate"] = dict(bc_row)
+    return ch
 
 
 @router.get("/parent/children")
@@ -1044,42 +1183,7 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
         LEFT JOIN student_behavioral_profiles p ON s.id = p.student_id
         WHERE l.parent_id = ?
     """, (p_id,))
-    children = []
-    for r in cur.fetchall():
-        ch = dict(r)
-        ch["student_id"] = ch["id"]
-        # Fetch active assignments
-        cur.execute("""
-            SELECT * FROM game_assignments
-            WHERE student_id = ? ORDER BY sequence_order ASC
-        """, (ch["id"],))
-        ch["assignments"] = [dict(a) for a in cur.fetchall()]
-        ch["assigned_games"] = ch["assignments"]
-
-        # Latest teacher note
-        cur.execute("""
-            SELECT notes, date FROM teacher_observations
-            WHERE student_id = ? ORDER BY created_at DESC LIMIT 1
-        """, (ch["id"],))
-        t_note = cur.fetchone()
-        ch["latest_teacher_note"] = dict(t_note) if t_note else None
-
-        # Attach Parent Home Recommendations & Notifications
-        cur.execute("""
-            SELECT * FROM parent_recommendations
-            WHERE student_id = ? AND status != 'dismissed'
-            ORDER BY teacher_approved DESC, created_at DESC LIMIT 4
-        """, (ch["id"],))
-        ch["parent_recommendations"] = [dict(pr) for pr in cur.fetchall()]
-
-        cur.execute("""
-            SELECT * FROM notifications
-            WHERE user_id = ?
-            ORDER BY is_read ASC, created_at DESC LIMIT 8
-        """, (p_id,))
-        ch["notifications"] = [dict(nf) for nf in cur.fetchall()]
-
-        children.append(ch)
+    children = [_enrich_parent_child_record(cur, dict(r), notif_parent_id=p_id) for r in cur.fetchall()]
 
     if not children:
         # Fallback to STU-1001 for resilient demo
@@ -1097,26 +1201,7 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
         """)
         fallback_r = cur.fetchone()
         if fallback_r:
-            ch = dict(fallback_r)
-            ch["student_id"] = ch["id"]
-            cur.execute("SELECT * FROM game_assignments WHERE student_id = ? ORDER BY sequence_order ASC", (ch["id"],))
-            ch["assignments"] = [dict(a) for a in cur.fetchall()]
-            ch["assigned_games"] = ch["assignments"]
-            cur.execute("""
-                SELECT notes, date FROM teacher_observations
-                WHERE student_id = ? ORDER BY created_at DESC LIMIT 1
-            """, (ch["id"],))
-            t_note = cur.fetchone()
-            ch["latest_teacher_note"] = dict(t_note) if t_note else None
-            cur.execute("""
-                SELECT * FROM parent_recommendations
-                WHERE student_id = ? AND status != 'dismissed'
-                ORDER BY teacher_approved DESC, created_at DESC LIMIT 4
-            """, (ch["id"],))
-            ch["parent_recommendations"] = [dict(pr) for pr in cur.fetchall()]
-            cur.execute("SELECT * FROM notifications ORDER BY is_read ASC, created_at DESC LIMIT 6")
-            ch["notifications"] = [dict(nf) for nf in cur.fetchall()]
-            children.append(ch)
+            children.append(_enrich_parent_child_record(cur, dict(fallback_r), notif_parent_id=None))
 
     conn.close()
     return children
@@ -1265,8 +1350,65 @@ def api_get_student_portal_profile(student_id: str):
     cur.execute("SELECT count(*) FROM game_assignments WHERE student_id = ? AND status = 'completed'", (student_id,))
     data["completed_quests"] = cur.fetchone()[0]
 
+    _ensure_band_table(cur)
+    cur.execute("SELECT * FROM student_band_certificates WHERE student_id = ?", (student_id,))
+    b_row = cur.fetchone()
+    if b_row:
+        data["band_certificate"] = dict(b_row)
+
     conn.close()
     return data
+
+
+@router.put("/students/{student_id}/profile")
+def api_update_student_self_profile(student_id: str, req: UpdateStudentSelfProfileRequest):
+    """Update student's editable profile details and display picture (avatar)."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT user_id FROM students WHERE id = ?", (student_id,))
+    stu = cur.fetchone()
+    if not stu:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    s_updates = []
+    s_params = []
+    if req.full_name is not None and req.full_name.strip():
+        s_updates.append("full_name = ?")
+        s_params.append(req.full_name.strip())
+    if req.avatar is not None:
+        s_updates.append("avatar = ?")
+        s_params.append(req.avatar)
+    if req.age is not None:
+        s_updates.append("age = ?")
+        s_params.append(req.age)
+    if req.learning_objectives is not None:
+        s_updates.append("learning_objectives = ?")
+        s_params.append(req.learning_objectives.strip())
+    if req.support_requirements is not None:
+        s_updates.append("support_requirements = ?")
+        s_params.append(req.support_requirements.strip())
+
+    if s_updates:
+        s_params.append(student_id)
+        cur.execute(f"UPDATE students SET {', '.join(s_updates)} WHERE id = ?", s_params)
+
+    u_updates = []
+    u_params = []
+    if req.full_name is not None and req.full_name.strip():
+        u_updates.append("display_name = ?")
+        u_params.append(req.full_name.strip())
+    if req.avatar is not None:
+        u_updates.append("avatar = ?")
+        u_params.append(req.avatar)
+    if u_updates and stu["user_id"]:
+        u_updates.append("updated_at = datetime('now')")
+        u_params.append(stu["user_id"])
+        cur.execute(f"UPDATE users SET {', '.join(u_updates)} WHERE id = ?", u_params)
+
+    conn.commit()
+    conn.close()
+    return {"success": True, "student_id": student_id, "message": "Student profile updated"}
 
 
 @router.get("/students/{student_id}/assignments")
@@ -1729,7 +1871,28 @@ def api_get_student_report(student_id: str):
     """, (student_id,))
     s_count, s_duration = cur.fetchone()
 
+    cur.execute("""
+        SELECT gs.*, pm.metrics_json
+        FROM game_sessions gs
+        LEFT JOIN performance_metrics pm ON gs.id = pm.session_id
+        WHERE gs.child_id IN (?, 'demo-child')
+        ORDER BY gs.started_at DESC LIMIT 25
+    """, (student_id,))
+    rep_sessions = []
+    for sr in cur.fetchall():
+        sd = dict(sr)
+        if sd.get("metrics_json"):
+            try:
+                sd["metrics"] = json.loads(sd["metrics_json"])
+            except Exception:
+                sd["metrics"] = {}
+        rep_sessions.append(sd)
+
     dynamic_recs = _build_dynamic_report_recommendations(cur, student_id)
+    _ensure_band_table(cur)
+    cur.execute("SELECT * FROM student_band_certificates WHERE student_id = ?", (student_id,))
+    band_row = cur.fetchone()
+    band_cert = dict(band_row) if band_row else None
     conn.close()
 
     report = {
@@ -1738,6 +1901,7 @@ def api_get_student_report(student_id: str):
         "student": {
             "student_id": student_data["id"],
             "name": student_data["full_name"],
+            "avatar": student_data.get("avatar"),
             "age": student_data["age"],
             "class": student_data["class_name"] or "Sunflower Room",
             "learning_objectives": student_data["learning_objectives"],
@@ -1746,6 +1910,7 @@ def api_get_student_report(student_id: str):
             "total_sessions": s_count or 12,
             "total_minutes": round((s_duration or 2400) / 60, 1),
         },
+        "session_history": rep_sessions,
         "radar_profile": {
             "Motor Skills": int(profile_data["motor_skills"] * 100),
             "Attention & Focus": int(profile_data["attention_focus"] * 100),
@@ -1759,9 +1924,120 @@ def api_get_student_report(student_id: str):
         "teacher_observations_summary": t_obs,
         "parent_observations_summary": p_obs,
         "recommendations": dynamic_recs,
+        "band_certificate": band_cert,
         "disclaimer": "This progress report is generated for educational and developmental monitoring purposes only. It is not a clinical psychological evaluation or medical diagnosis."
     }
     return report
+
+
+class SaveBandCertificateRequest(BaseModel):
+    ai_suggested_band: float = Field(..., ge=0.0, le=10.0)
+    ai_breakdown_json: Optional[str] = ""
+    teacher_final_band: float = Field(..., ge=0.0, le=10.0)
+    band_tier_label: Optional[str] = ""
+    educator_remarks: Optional[str] = ""
+    verified_by_teacher: Optional[str] = ""
+
+
+def _ensure_band_table(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS student_band_certificates (
+            id TEXT PRIMARY KEY,
+            student_id TEXT NOT NULL UNIQUE REFERENCES students(id),
+            ai_suggested_band REAL NOT NULL,
+            ai_breakdown_json TEXT,
+            teacher_final_band REAL NOT NULL,
+            band_tier_label TEXT,
+            educator_remarks TEXT,
+            verified_by_teacher TEXT,
+            certified_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+    """)
+
+
+@router.get("/students/{student_id}/band-certificate")
+def api_get_student_band_certificate(student_id: str):
+    """Fetch official teacher-certified 10-point performance band certificate for a student."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    _ensure_band_table(cur)
+    cur.execute("SELECT * FROM student_band_certificates WHERE student_id = ?", (student_id,))
+    row = cur.fetchone()
+    conn.close()
+    if not row:
+        return {"certified": False, "student_id": student_id}
+    data = dict(row)
+    data["certified"] = True
+    return data
+
+
+@router.put("/teacher/students/{student_id}/band-certificate")
+def api_save_student_band_certificate(student_id: str, req: SaveBandCertificateRequest):
+    """Educator reviews strict AI rubric band and certifies final official band out of 10."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    _ensure_band_table(cur)
+
+    cur.execute("SELECT id, full_name FROM students WHERE id = ?", (student_id,))
+    stu = cur.fetchone()
+    if not stu:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    cert_id = f"band-{uuid.uuid4().hex[:8]}"
+    ai_band = round(float(req.ai_suggested_band), 1)
+    teacher_band = round(float(req.teacher_final_band), 1)
+
+    cur.execute("""
+        INSERT INTO student_band_certificates (
+            id, student_id, ai_suggested_band, ai_breakdown_json,
+            teacher_final_band, band_tier_label, educator_remarks,
+            verified_by_teacher, certified_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(student_id) DO UPDATE SET
+            ai_suggested_band = excluded.ai_suggested_band,
+            ai_breakdown_json = excluded.ai_breakdown_json,
+            teacher_final_band = excluded.teacher_final_band,
+            band_tier_label = excluded.band_tier_label,
+            educator_remarks = excluded.educator_remarks,
+            verified_by_teacher = excluded.verified_by_teacher,
+            certified_at = excluded.certified_at,
+            updated_at = excluded.updated_at
+    """, (
+        cert_id,
+        student_id,
+        ai_band,
+        req.ai_breakdown_json or "",
+        teacher_band,
+        req.band_tier_label or "",
+        req.educator_remarks or "",
+        req.verified_by_teacher or "Lead Educator",
+        now_str,
+        now_str,
+    ))
+
+    # Notify linked parents of certified band award
+    cur.execute("SELECT parent_id FROM parent_student_links WHERE student_id = ?", (student_id,))
+    for link in cur.fetchall():
+        cur.execute("""
+            INSERT INTO notifications (id, user_id, type, title, body, link, is_read, created_at)
+            VALUES (?, ?, 'band_certificate', ?, ?, ?, 0, datetime('now'))
+        """, (
+            f"notif-{uuid.uuid4().hex[:8]}",
+            link["parent_id"],
+            f"Official Band Certificate: {teacher_band}/10",
+            f"{req.verified_by_teacher or 'Lead Educator'} certified {stu['full_name']} with Band {teacher_band}/10 ({req.band_tier_label or 'Certified'}).",
+            f"student:{student_id}",
+        ))
+
+    conn.commit()
+    cur.execute("SELECT * FROM student_band_certificates WHERE student_id = ?", (student_id,))
+    saved = dict(cur.fetchone())
+    saved["certified"] = True
+    conn.close()
+    return saved
 
 
 # ─── Account Credentials & Password Management Endpoints ────────────────────

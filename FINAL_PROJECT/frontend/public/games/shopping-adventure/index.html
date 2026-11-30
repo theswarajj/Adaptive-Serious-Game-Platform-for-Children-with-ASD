@@ -1052,8 +1052,14 @@
     /* 4. SCENE */
     const cv = $('c');
     const R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
+    let _batLow = false, _fpsSmooth = 60, _perfFrames = 0, _perfLast = performance.now(), _mirrorFrame = 0, _shadowFrame = 0;
+    const _applyAdaptivePerf = () => {
+      const targetPr = (_batLow || _fpsSmooth < 46) ? 1.0 : Math.min(devicePixelRatio, 1.5);
+      if (Math.abs(R.getPixelRatio() - targetPr) > 0.05) { R.setPixelRatio(targetPr); resize(); }
+    };
+    if (navigator.getBattery) { navigator.getBattery().then(b => { const upd = () => { _batLow = !b.charging; _applyAdaptivePerf(); }; upd(); b.addEventListener('chargingchange', upd); }).catch(() => {}); }
     R.setPixelRatio(Math.min(devicePixelRatio, 1.5)); R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.15; R.outputEncoding = THREE.sRGBEncoding;
-    R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+    R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap; R.shadowMap.autoUpdate = false; R.shadowMap.needsUpdate = true;
     const scene = new THREE.Scene(); scene.background = new THREE.Color(0xf2efe9); scene.fog = new THREE.Fog(0xf2efe9, 24, 52);
     const cam = new THREE.PerspectiveCamera(65, 1, .1, 90);
     const hemi = new THREE.HemisphereLight(0xfff8ee, 0xb8c5bd, .75); scene.add(hemi);
@@ -1096,6 +1102,8 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, refl.rgb, fresnel * 0.3);`)
         super(geometry, material); this.receiveShadow = true;
         const normal = new THREE.Vector3(), reflectorWorldPos = new THREE.Vector3(), cameraWorldPos = new THREE.Vector3(), rotMat = new THREE.Matrix4(), lookAtPos = new THREE.Vector3(0, 0, -1), clipPlane = new THREE.Vector4(), view = new THREE.Vector3(), target = new THREE.Vector3(), q = new THREE.Vector4(), reflectorPlane = new THREE.Plane();
         this.onBeforeRender = function (renderer, scene, camera) {
+          if (_batLow || _fpsSmooth < 42) return;
+          if ((_mirrorFrame++ & 1) === 1 && _fpsSmooth < 55) return;
           reflectorWorldPos.setFromMatrixPosition(this.matrixWorld); cameraWorldPos.setFromMatrixPosition(camera.matrixWorld);
           rotMat.extractRotation(this.matrixWorld); normal.set(0, 0, 1).applyMatrix4(rotMat);
           view.subVectors(reflectorWorldPos, cameraWorldPos); if (view.dot(normal) > 0) return;
@@ -2285,7 +2293,16 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, refl.rgb, fresnel * 0.3);`)
     function resize() { R.setSize(innerWidth, innerHeight, false); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix() }
     addEventListener('resize', resize); resize();
     let last = performance.now();
-    (function loop(n) { const dt = Math.min((n - last) / 1000, .05); last = n; update(dt); R.render(scene, cam); requestAnimationFrame(loop) })(last);
+    (function loop(n) {
+      const dt = Math.min((n - last) / 1000, .05); last = n;
+      _perfFrames++;
+      if (n - _perfLast >= 800) {
+        _fpsSmooth = _fpsSmooth * 0.4 + (_perfFrames * 1000 / Math.max(1, n - _perfLast)) * 0.6;
+        _perfFrames = 0; _perfLast = n; _applyAdaptivePerf();
+      }
+      if ((++_shadowFrame % (_batLow || _fpsSmooth < 48 ? 8 : 3)) === 0) R.shadowMap.needsUpdate = true;
+      update(dt); R.render(scene, cam); requestAnimationFrame(loop)
+    })(last);
 
     /* 10. 3D PRODUCT INSPECTOR */
     let miniR = null, miniScene = null, miniCam = null, miniCurrentMesh = null, miniSpinning = true, miniDrag = null;
@@ -2595,6 +2612,7 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, refl.rgb, fresnel * 0.3);`)
 
       // Notify parent platform immediately that game completed with full metrics
       try {
+        window.__nativeCompletionSent = true;
         const durationSec = Math.round((performance.now() - T.t0) / 1000);
         const wrongTotal = (T.wrongPick || 0) + (T.wrongTalk || 0);
         const accuracyPct = Math.max(40, Math.min(100, Math.round(100 - wrongTotal * 12)));

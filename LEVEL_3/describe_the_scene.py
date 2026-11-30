@@ -53,16 +53,24 @@ def play_success_sound():
         return
 
     def sound():
-        winsound.Beep(600, 150)
-        winsound.Beep(800, 150)
-        winsound.Beep(1200, 300)
+        try:
+            winsound.Beep(600, 150)
+            winsound.Beep(800, 150)
+            winsound.Beep(1200, 300)
+        except Exception:
+            pass
     threading.Thread(target=sound, daemon=True).start()
 
 
 def play_wrong_sound():
     if not WINSOUND_OK:
         return
-    threading.Thread(target=winsound.Beep, args=(300, 300), daemon=True).start()
+    def sound():
+        try:
+            winsound.Beep(300, 300)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 
 try:

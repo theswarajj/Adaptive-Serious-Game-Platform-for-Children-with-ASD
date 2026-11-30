@@ -1,7 +1,29 @@
 import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { useAuthStore } from '../store/authStore'
+import {
+  BarChart3,
+  Home,
+  Star,
+  MessageSquare,
+  UserCheck,
+  FileText,
+  Bell,
+  BookOpen,
+  LogOut,
+  RefreshCw,
+  CheckCircle2,
+  Play,
+  Lock,
+  Send,
+  Menu,
+  KeyRound,
+  HeartHandshake,
+  Printer,
+  Pencil,
+} from 'lucide-react'
+import { getAccountProfileKey, useAuthStore } from '../store/authStore'
+import { useSensoryStore } from '../store/sensoryStore'
 import {
   apiParentChildren,
   apiAddParentObservation,
@@ -23,9 +45,20 @@ import {
   type NotificationItem,
 } from '../api/client'
 import { getGameById } from '../data/games'
-import { SkeletonProfile360, SkeletonStatsGrid, SkeletonCurriculum } from '../components/SkeletonLoader'
+import { SkeletonProfile360, SkeletonCurriculum } from '../components/SkeletonLoader'
 import SlideDrawer from '../components/SlideDrawer'
 import NutmegMascot from '../components/NutmegMascot'
+import UserAvatar from '../components/UserAvatar'
+import ProfileSettingsModal from '../components/ProfileSettingsModal'
+import AIStudentBriefCard from '../components/AIStudentBriefCard'
+import {
+  AmbientAuroraBg,
+  AnimatedCounter,
+  FloatingPageDock,
+  GlassButton3D,
+  GlassLink3D,
+} from '../components/PremiumMotion'
+import { SkillRadarChart, SegmentedRating } from '../components/SkillRadarChart'
 import { playTapSound, playSuccessChime, playFilterSelectSound } from '../utils/soundFx'
 
 const DEFAULT_CHILDREN = [
@@ -47,53 +80,45 @@ const DEFAULT_CHILDREN = [
       { id: 'asg-04', game_id: 'my-turn-your-turn', sequence_order: 4, difficulty: 'medium', status: 'pending', is_unlocked: 0 },
       { id: 'asg-05', game_id: 'shopping-adventure', sequence_order: 5, difficulty: 'hard', status: 'pending', is_unlocked: 0 },
     ],
-    assigned_games: [
-      { id: 'asg-01', game_id: 'bubble-hunt', sequence_order: 1, difficulty: 'easy', status: 'completed', is_unlocked: 1 },
-      { id: 'asg-02', game_id: 'pattern-trail', sequence_order: 2, difficulty: 'easy', status: 'completed', is_unlocked: 1 },
-      { id: 'asg-03', game_id: 'talk-and-build', sequence_order: 3, difficulty: 'medium', status: 'in_progress', is_unlocked: 1 },
-      { id: 'asg-04', game_id: 'my-turn-your-turn', sequence_order: 4, difficulty: 'medium', status: 'pending', is_unlocked: 0 },
-      { id: 'asg-05', game_id: 'shopping-adventure', sequence_order: 5, difficulty: 'hard', status: 'pending', is_unlocked: 0 },
-    ]
-  }
+  },
 ]
 
-type ParentTab = 'progress' | 'observation' | 'feedback' | 'messages' | 'report' | 'profile'
+type ParentTab = 'progress' | 'observation' | 'feedback' | 'messages' | 'profile' | 'report'
 
 export default function ParentDashboard() {
-  const { name, logout, userId, childId } = useAuthStore()
+  const { name, logout, userId, username, profiles } = useAuthStore()
+  const calmMode = useSensoryStore((s) => s.calmMode)
   const navigate = useNavigate()
 
   const [activeTab, setActiveTab] = useState<ParentTab>('progress')
-  const [profileSubView, setProfileSubView] = useState<'details' | 'security'>('details')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [homeGuideOpen, setHomeGuideOpen] = useState(false)
+  const [showParentProfileModal, setShowParentProfileModal] = useState(false)
+  const [showChildEditModal, setShowChildEditModal] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [children, setChildren] = useState<any[]>(DEFAULT_CHILDREN)
   const [selectedChild, setSelectedChild] = useState<any>(DEFAULT_CHILDREN[0])
   const [messages, setMessages] = useState<any[]>([])
-  const [newMessageText, setNewMessageText] = useState<string>('')
+  const [newMessageText, setNewMessageText] = useState('')
   const [reportData, setReportData] = useState<any>(null)
-  const [loading, setLoading] = useState<boolean>(true)
+  const [loading, setLoading] = useState(true)
   const [parentRecs, setParentRecs] = useState<ParentRecommendationItem[]>([])
   const [behavioralInsights, setBehavioralInsights] = useState<{
     strengths: string[]
     growth_areas: string[]
     confidence_score: number
-    last_calculated_at?: string | null
   } | null>(null)
-  const [attentionStatus, setAttentionStatus] = useState<string>('engaged')
+  const [attentionStatus, setAttentionStatus] = useState('engaged')
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
-  const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0)
-  const [notifDrawerOpen, setNotifDrawerOpen] = useState<boolean>(false)
-  const [refreshingRecs, setRefreshingRecs] = useState<boolean>(false)
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0)
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false)
+  const [refreshingRecs, setRefreshingRecs] = useState(false)
   const [completingRecId, setCompletingRecId] = useState<string | null>(null)
 
-  // Parent Profile state
   const [parentProfile, setParentProfile] = useState<any>(null)
   const [profileForm, setProfileForm] = useState({ display_name: '', email: '', phone: '', relationship: '' })
   const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null)
 
-  // Password & PIN Management States
   const [parentNewPassword, setParentNewPassword] = useState('')
   const [parentConfirmPassword, setParentConfirmPassword] = useState('')
   const [parentPasswordSuccess, setParentPasswordSuccess] = useState<string | null>(null)
@@ -104,54 +129,6 @@ export default function ParentDashboard() {
   const [childPinSuccess, setChildPinSuccess] = useState<string | null>(null)
   const [childPinError, setChildPinError] = useState<string | null>(null)
 
-  const handleUpdateParentPassword = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setParentPasswordError(null)
-    setParentPasswordSuccess(null)
-    if (!parentNewPassword || parentNewPassword.length < 3) {
-      setParentPasswordError('Password must be at least 3 characters.')
-      return
-    }
-    if (parentNewPassword !== parentConfirmPassword) {
-      setParentPasswordError('Passwords do not match.')
-      return
-    }
-    try {
-      await apiParentUpdateOwnPassword(parentNewPassword)
-      setParentPasswordSuccess('✓ Your parent portal password has been updated successfully!')
-      setParentNewPassword('')
-      setParentConfirmPassword('')
-      setTimeout(() => setParentPasswordSuccess(null), 5000)
-    } catch (err: any) {
-      setParentPasswordError(err?.message || 'Failed to update password')
-    }
-  }
-
-  const handleUpdateChildPin = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setChildPinError(null)
-    setChildPinSuccess(null)
-    if (!childNewPin || childNewPin.length < 2) {
-      setChildPinError('Child PIN/Password must be at least 2 characters.')
-      return
-    }
-    if (childNewPin !== childConfirmPin) {
-      setChildPinError('Child PIN confirmation does not match.')
-      return
-    }
-    try {
-      const studentId = selectedChild?.id || selectedChild?.student_id || 'STU-1001'
-      await apiParentUpdateChildPassword(studentId, childNewPin)
-      setChildPinSuccess(`✓ Success! ${selectedChild?.full_name || 'Your child'}'s login PIN/Password updated to '${childNewPin}'. They can now log in with this PIN!`)
-      setChildNewPin('')
-      setChildConfirmPin('')
-      setTimeout(() => setChildPinSuccess(null), 6000)
-    } catch (err: any) {
-      setChildPinError(err?.message || 'Failed to update child PIN')
-    }
-  }
-
-  // Home Observation Form
   const [obsForm, setObsForm] = useState({
     routine_transitions: 4,
     communication_attempts: 5,
@@ -161,7 +138,6 @@ export default function ParentDashboard() {
   })
   const [obsSavedMessage, setObsSavedMessage] = useState<string | null>(null)
 
-  // Game Feedback Form
   const [feedbackForm, setFeedbackForm] = useState({
     game_id: 'talk-and-build',
     enjoyment_rating: 5,
@@ -179,27 +155,20 @@ export default function ParentDashboard() {
   const loadParentCoach = async (studentId: string, pid?: string) => {
     try {
       const res = await apiGetParentRecommendations(studentId, pid)
-      if (Array.isArray(res?.recommendations)) {
-        setParentRecs(res.recommendations)
-      }
-      if (res?.behavioral_insights) {
-        setBehavioralInsights(res.behavioral_insights)
-      }
-      if (res?.attention_status) {
-        setAttentionStatus(res.attention_status)
-      }
+      if (Array.isArray(res?.recommendations)) setParentRecs(res.recommendations)
+      if (res?.behavioral_insights) setBehavioralInsights(res.behavioral_insights)
+      if (res?.attention_status) setAttentionStatus(res.attention_status)
       if (Array.isArray(res?.notifications)) {
         setNotifications(res.notifications)
-        setUnreadNotifCount(res.unread_count ?? res.notifications.filter(n => !n.is_read).length)
+        setUnreadNotifCount(res.unread_count ?? res.notifications.filter((n) => !n.is_read).length)
       }
-    } catch (err) {
-      console.error('Error loading parent AI coach recommendations:', err)
+    } catch {
       try {
         const nRes = await apiGetNotifications({ role: 'parent' })
         setNotifications(nRes.notifications || [])
         setUnreadNotifCount(nRes.unread_count || 0)
       } catch {
-        // ignore offline fallback
+        // Offline fallback
       }
     }
   }
@@ -209,25 +178,20 @@ export default function ParentDashboard() {
       setRefreshingRecs(true)
       playTapSound()
       const res = await apiRefreshParentRecommendations(studentId)
-      if (Array.isArray(res?.recommendations)) {
-        setParentRecs(res.recommendations)
-      }
+      if (Array.isArray(res?.recommendations)) setParentRecs(res.recommendations)
       if (res?.behavioral_insights) {
-        setBehavioralInsights(prev => ({
+        setBehavioralInsights((prev) => ({
           strengths: res.behavioral_insights.strengths || prev?.strengths || [],
           growth_areas: res.behavioral_insights.growth_areas || prev?.growth_areas || [],
           confidence_score: res.behavioral_insights.confidence_score ?? prev?.confidence_score ?? 0.5,
-          last_calculated_at: new Date().toISOString(),
         }))
-        if (res.behavioral_insights.attention_status) {
-          setAttentionStatus(res.behavioral_insights.attention_status)
-        }
+        if (res.behavioral_insights.attention_status) setAttentionStatus(res.behavioral_insights.attention_status)
       }
       playSuccessChime()
-      setToastMsg('AI Home Coach synced fresh recommendations from recent sessions & observations!')
-      setTimeout(() => setToastMsg(null), 4000)
-    } catch (err) {
-      console.error('Error refreshing parent recommendations:', err)
+      setToastMsg('Fresh home activities synced with classroom sessions.')
+      window.setTimeout(() => setToastMsg(null), 4000)
+    } catch {
+      // ignore
     } finally {
       setRefreshingRecs(false)
     }
@@ -237,14 +201,14 @@ export default function ParentDashboard() {
     try {
       setCompletingRecId(recId)
       const res = await apiCompleteParentRecommendation(recId)
-      setParentRecs(prev =>
-        prev.map(r => (r.id === recId ? { ...r, status: 'completed', completed_at: res.completed_at } : r))
+      setParentRecs((prev) =>
+        prev.map((r) => (r.id === recId ? { ...r, status: 'completed', completed_at: res.completed_at } : r))
       )
       playSuccessChime()
-      setToastMsg('Great job! Home activity logged & class teacher notified.')
-      setTimeout(() => setToastMsg(null), 4000)
-    } catch (err) {
-      console.error('Error completing parent recommendation:', err)
+      setToastMsg('Activity logged and shared with the class educator.')
+      window.setTimeout(() => setToastMsg(null), 4000)
+    } catch {
+      // ignore
     } finally {
       setCompletingRecId(null)
     }
@@ -253,40 +217,54 @@ export default function ParentDashboard() {
   const handleMarkParentNotifRead = async (notifId: string) => {
     try {
       await apiMarkNotificationRead(notifId)
-      setNotifications(prev => prev.map(n => (n.id === notifId ? { ...n, is_read: 1 } : n)))
-      setUnreadNotifCount(prev => Math.max(0, prev - 1))
-    } catch (err) {
-      console.error('Error marking notification read:', err)
+      setNotifications((prev) => prev.map((n) => (n.id === notifId ? { ...n, is_read: 1 } : n)))
+      setUnreadNotifCount((prev) => Math.max(0, prev - 1))
+    } catch {
+      // ignore
     }
   }
 
   const handleMarkAllParentNotifsRead = async () => {
     try {
       await apiMarkAllNotificationsRead({ role: 'parent', userId: parentProfile?.id })
-      setNotifications(prev => prev.map(n => ({ ...n, is_read: 1 })))
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })))
       setUnreadNotifCount(0)
       playTapSound()
-    } catch (err) {
-      console.error('Error marking all notifications read:', err)
+    } catch {
+      // ignore
+    }
+  }
+
+  const loadMessages = async (studentId: string) => {
+    try {
+      const msgs = await apiGetMessages(studentId)
+      setMessages(msgs)
+    } catch {
+      // ignore
+    }
+  }
+
+  const loadReport = async (studentId: string) => {
+    try {
+      const rep = await apiGetStudentReport(studentId)
+      setReportData(rep)
+      setActiveTab('report')
+    } catch {
+      // ignore
     }
   }
 
   const loadData = async () => {
     try {
       setLoading(true)
-      const results = await Promise.allSettled([
-        apiParentChildren(),
-        apiGetParentProfile(),
-      ])
-      const kidsList = results[0].status === 'fulfilled' ? results[0].value : []
-      const profData = results[1].status === 'fulfilled' ? results[1].value : null
+      const [kidsRes, profRes] = await Promise.allSettled([apiParentChildren(), apiGetParentProfile()])
+      const kidsList = kidsRes.status === 'fulfilled' ? kidsRes.value : []
+      const profData = profRes.status === 'fulfilled' ? profRes.value : null
 
       if (Array.isArray(kidsList) && kidsList.length > 0) {
         setChildren(kidsList)
         setSelectedChild(kidsList[0])
-        if (Array.isArray(kidsList[0].parent_recommendations) && kidsList[0].parent_recommendations.length > 0) {
-          setParentRecs(kidsList[0].parent_recommendations)
-        }
+        if (Array.isArray(kidsList[0].parent_recommendations)) setParentRecs(kidsList[0].parent_recommendations)
         if (Array.isArray(kidsList[0].notifications)) {
           setNotifications(kidsList[0].notifications)
           setUnreadNotifCount(kidsList[0].notifications.filter((n: any) => !n.is_read).length)
@@ -297,50 +275,18 @@ export default function ParentDashboard() {
         loadMessages('STU-1001')
         loadParentCoach('STU-1001', profData?.parent?.id)
       }
+
       if (profData?.parent) {
         setParentProfile(profData.parent)
         setProfileForm({
           display_name: profData.parent.display_name || '',
           email: profData.parent.email || 'elena.miller@example.com',
           phone: profData.parent.phone || '+1 (555) 234-5678',
-          relationship: profData.children?.[0]?.relationship || 'Mother / Primary Caregiver',
+          relationship: profData.children?.[0]?.relationship || 'Mother / Guardian',
         })
       }
-    } catch (err) {
-      console.error('Error loading parent data:', err)
     } finally {
       setLoading(false)
-    }
-  }
-
-  const handleUpdateProfile = async (e: React.FormEvent) => {
-    e.preventDefault()
-    try {
-      await apiUpdateParentProfile(profileForm)
-      setProfileSavedMsg('Contact details updated successfully!')
-      setParentProfile((prev: any) => ({ ...prev, ...profileForm }))
-      setTimeout(() => setProfileSavedMsg(null), 3500)
-    } catch (err) {
-      console.error('Error updating parent profile:', err)
-    }
-  }
-
-  const loadMessages = async (studentId: string) => {
-    try {
-      const msgs = await apiGetMessages(studentId)
-      setMessages(msgs)
-    } catch (err) {
-      console.error('Error loading messages:', err)
-    }
-  }
-
-  const loadReport = async (studentId: string) => {
-    try {
-      const rep = await apiGetStudentReport(studentId)
-      setReportData(rep)
-      setActiveTab('report')
-    } catch (err) {
-      console.error('Error loading report:', err)
     }
   }
 
@@ -348,16 +294,72 @@ export default function ParentDashboard() {
     loadData()
   }, [])
 
-  // Submit Observation
+  const handleUpdateParentPassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setParentPasswordError(null)
+    setParentPasswordSuccess(null)
+    if (!parentNewPassword || parentNewPassword.length < 3) {
+      setParentPasswordError('Password must be at least 3 characters.')
+      return
+    }
+    if (parentNewPassword !== parentConfirmPassword) {
+      setParentPasswordError('Passwords do not match.')
+      return
+    }
+    try {
+      await apiParentUpdateOwnPassword(parentNewPassword)
+      setParentPasswordSuccess('Portal password updated.')
+      setParentNewPassword('')
+      setParentConfirmPassword('')
+      window.setTimeout(() => setParentPasswordSuccess(null), 4000)
+    } catch (err: any) {
+      setParentPasswordError(err?.message || 'Failed to update password')
+    }
+  }
+
+  const handleUpdateChildPin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setChildPinError(null)
+    setChildPinSuccess(null)
+    if (!childNewPin || childNewPin.length < 2) {
+      setChildPinError('PIN must be at least 2 characters.')
+      return
+    }
+    if (childNewPin !== childConfirmPin) {
+      setChildPinError('PIN confirmation does not match.')
+      return
+    }
+    try {
+      const studentId = selectedChild?.id || selectedChild?.student_id || 'STU-1001'
+      await apiParentUpdateChildPassword(studentId, childNewPin)
+      setChildPinSuccess(`Child PIN updated to "${childNewPin}".`)
+      setChildNewPin('')
+      setChildConfirmPin('')
+      window.setTimeout(() => setChildPinSuccess(null), 5000)
+    } catch (err: any) {
+      setChildPinError(err?.message || 'Failed to update child PIN')
+    }
+  }
+
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      await apiUpdateParentProfile(profileForm)
+      setProfileSavedMsg('Contact details saved.')
+      setParentProfile((prev: any) => ({ ...prev, ...profileForm }))
+      window.setTimeout(() => setProfileSavedMsg(null), 3500)
+    } catch {
+      // ignore
+    }
+  }
+
   const handleSubmitObservation = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!obsForm.home_notes.trim() || !selectedChild) return
     try {
-      await apiAddParentObservation({
-        student_id: selectedChild.id,
-        ...obsForm,
-      })
-      setObsSavedMessage('Home observation submitted! AI Home Coach & teacher view updated.')
+      await apiAddParentObservation({ student_id: selectedChild.id, ...obsForm })
+      playSuccessChime()
+      setObsSavedMessage('Home observation saved and shared with the teacher.')
       setObsForm({
         routine_transitions: 4,
         communication_attempts: 5,
@@ -365,23 +367,19 @@ export default function ParentDashboard() {
         regulation_strategies: '',
         home_notes: '',
       })
-      loadParentCoach(selectedChild.id, parentProfile?.id)
-      setTimeout(() => setObsSavedMessage(null), 3500)
-    } catch (err) {
-      console.error('Error submitting parent observation:', err)
+      window.setTimeout(() => setObsSavedMessage(null), 3500)
+    } catch {
+      // ignore
     }
   }
 
-  // Submit Feedback
   const handleSubmitFeedback = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedChild) return
     try {
-      await apiAddParentFeedback({
-        student_id: selectedChild.id,
-        ...feedbackForm,
-      })
-      setFeedbackSavedMessage('Game feedback recorded! Recommendations refreshed.')
+      await apiAddParentFeedback({ student_id: selectedChild.id, ...feedbackForm })
+      playSuccessChime()
+      setFeedbackSavedMessage('Game feedback recorded.')
       setFeedbackForm({
         game_id: 'talk-and-build',
         enjoyment_rating: 5,
@@ -389,14 +387,12 @@ export default function ParentDashboard() {
         assistance_needed: 2,
         comments: '',
       })
-      loadParentCoach(selectedChild.id, parentProfile?.id)
-      setTimeout(() => setFeedbackSavedMessage(null), 3500)
-    } catch (err) {
-      console.error('Error submitting feedback:', err)
+      window.setTimeout(() => setFeedbackSavedMessage(null), 3500)
+    } catch {
+      // ignore
     }
   }
 
-  // Send Message
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newMessageText.trim() || !selectedChild) return
@@ -409,12 +405,33 @@ export default function ParentDashboard() {
       })
       setNewMessageText('')
       await loadMessages(selectedChild.id)
-    } catch (err) {
-      console.error('Error sending message:', err)
+    } catch {
+      // ignore
     }
   }
 
   const child = selectedChild || children[0]
+
+  const parentAccKey = getAccountProfileKey('parent', userId, undefined, username)
+  const parentCustom = profiles[parentAccKey] || {}
+  const parentDisplayName =
+    parentCustom.displayName || parentProfile?.display_name || name || 'Elena Miller'
+  const parentAvatar =
+    parentCustom.avatar || parentProfile?.avatar || 'preset:guardian'
+
+  const childAccKey = getAccountProfileKey(
+    'kid',
+    undefined,
+    child?.student_id || child?.id || 'STU-1001'
+  )
+  const childCustom = profiles[childAccKey] || {}
+  const childDisplayName = childCustom.displayName || child?.full_name || 'Alex Miller'
+  const childAvatar = childCustom.avatar || child?.avatar || 'preset:boy'
+
+  const teacherCustomName =
+    profiles[getAccountProfileKey('teacher', 'usr-teacher-01', undefined, 'teacher')]?.displayName ||
+    child?.teacher_name ||
+    'Ms. Sarah Wilson (Lead Special Educator)'
 
   const switchParentTab = (tab: ParentTab) => {
     playFilterSelectSound()
@@ -422,145 +439,193 @@ export default function ParentDashboard() {
     setMobileNavOpen(false)
   }
 
+  const domainMetrics = child
+    ? [
+        { label: 'Motor Coordination', shortLabel: 'Motor', value: (child.motor_skills || 0.72) * 100, barColor: 'bg-[#58CC02]' },
+        { label: 'Attention & Focus', shortLabel: 'Focus', value: (child.attention_focus || 0.68) * 100, barColor: 'bg-[#1CB0F6]' },
+        { label: 'Emotion Recognition', shortLabel: 'Emotion', value: (child.emotion_recognition || 0.7) * 100, barColor: 'bg-[#8B5CF6]' },
+        { label: 'Communication', shortLabel: 'Speech', value: (child.communication_language || 0.66) * 100, barColor: 'bg-[#FF9600]' },
+        { label: 'Social Turn-Taking', shortLabel: 'Social', value: (child.social_interaction || 0.65) * 100, barColor: 'bg-teal-500' },
+        { label: 'Daily Routines', shortLabel: 'Routines', value: (child.daily_living || 0.78) * 100, barColor: 'bg-indigo-500' },
+      ]
+    : []
+
+  const navDockItems = [
+    { id: 'progress' as ParentTab, label: 'Overview', icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    { id: 'observation' as ParentTab, label: 'Home Notes', icon: <Home className="w-3.5 h-3.5" /> },
+    { id: 'feedback' as ParentTab, label: 'Feedback', icon: <Star className="w-3.5 h-3.5" /> },
+    { id: 'messages' as ParentTab, label: 'Chat', icon: <MessageSquare className="w-3.5 h-3.5" /> },
+    { id: 'profile' as ParentTab, label: 'Profile', icon: <UserCheck className="w-3.5 h-3.5" /> },
+    ...(reportData ? [{ id: 'report' as ParentTab, label: 'Report', icon: <FileText className="w-3.5 h-3.5" /> }] : []),
+  ]
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
-      {/* Floating Toast Notification */}
+    <div
+      className={`min-h-screen relative overflow-x-clip transition-colors duration-300 ${
+        calmMode ? 'calm-theme bg-[#F4F7F3] text-slate-800' : 'hero-mesh-bg text-slate-900'
+      }`}
+    >
+      <AmbientAuroraBg />
+
       <AnimatePresence>
         {toastMsg && (
           <motion.div
-            initial={{ opacity: 0, y: -16, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -16, scale: 0.96 }}
-            className="fixed top-20 right-6 z-[95] px-5 py-3.5 rounded-2xl bg-emerald-600 text-white shadow-xl border-2 border-emerald-400 text-xs font-black flex items-center gap-2.5 max-w-sm"
+            initial={{ opacity: 0, y: -14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -14 }}
+            className="fixed top-20 right-6 z-[95] px-4 py-3 rounded-2xl bg-emerald-600 text-white shadow-xl text-xs font-bold flex items-center gap-2 max-w-sm"
           >
-            <span className="text-base">✨</span>
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{toastMsg}</span>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Mobile Sliding Navigation Drawer */}
+      {/* Mobile Drawer */}
       <SlideDrawer
         open={mobileNavOpen}
         onClose={() => setMobileNavOpen(false)}
         side="left"
         title="Parent Portal"
-        subtitle="Switch dashboard view anytime"
+        subtitle="Switch workspace view"
         icon="👨‍👩‍👧"
         widthClass="max-w-xs"
       >
         <div className="space-y-2">
-          {[
-            { id: 'progress' as ParentTab, icon: '📊', label: 'Child Progress' },
-            { id: 'profile' as ParentTab, icon: '👤', label: 'Profile & Student ID' },
-            { id: 'observation' as ParentTab, icon: '🏡', label: 'Home Observation' },
-            { id: 'feedback' as ParentTab, icon: '⭐', label: 'Game Feedback' },
-            { id: 'messages' as ParentTab, icon: '💬', label: 'Teacher Chat' },
-            ...(reportData ? [{ id: 'report' as ParentTab, icon: '📑', label: 'Progress Report' }] : []),
-          ].map((item) => (
+          {navDockItems.map((item) => (
             <button
               key={item.id}
+              type="button"
               onClick={() => switchParentTab(item.id)}
-              className={`w-full p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 text-sm font-black transition-all cursor-pointer ${
+              className={`w-full p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 text-sm font-bold transition-all cursor-pointer ${
                 activeTab === item.id
-                  ? 'border-amber-400 bg-amber-50 text-amber-950'
+                  ? 'border-[#FF9600] bg-amber-50 text-amber-900'
                   : 'border-slate-100 bg-white hover:bg-slate-50 text-slate-700'
               }`}
             >
-              <span className="text-lg">{item.icon}</span>
+              {item.icon}
               <span>{item.label}</span>
             </button>
           ))}
         </div>
       </SlideDrawer>
 
-      {/* Home Play & Transfer Guide Sliding Window */}
+      {/* Home Co-Regulation Guide Drawer */}
       <SlideDrawer
         open={homeGuideOpen}
         onClose={() => setHomeGuideOpen(false)}
         side="right"
-        title="Home Co-Regulation Guide"
-        subtitle="Everyday carryover strategies tailored for home"
+        title="Home Carryover Guide"
+        subtitle="Short daily habits that reinforce school sessions"
         icon="💡"
       >
-        <div className="space-y-5">
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border-2 border-emerald-200 flex items-center gap-3.5">
+        <div className="space-y-4">
+          <div className="p-4 rounded-2xl glass-surface flex items-center gap-3.5">
             <NutmegMascot mood="cheering" size="sm" />
-            <p className="text-xs font-bold text-emerald-950 leading-relaxed">
-              Short 2-minute playful routines during dinner or playtime build real-world confidence faster than long drills.
+            <p className="text-xs font-medium text-slate-700 leading-relaxed">
+              Brief 2-minute playful routines at dinner or bedtime build skills smoothly without pressure.
             </p>
           </div>
           {[
-            { title: '1. Pause & Wait (3-Second Rule)', desc: 'When taking turns, pause 3 full seconds silently before prompting so your child initiates independently.', icon: '⏱️' },
-            { title: '2. Narrate Feelings Gently', desc: 'Connect Emotion Mirror clues to real moments: "Your eyes got wide—that looked surprising!"', icon: '🪞' },
-            { title: '3. Celebrate Effort Over Speed', desc: 'Notice effort specifically: "I saw how calmly you waited for the green light!"', icon: '🌟' },
+            { title: '1. Wait 3 Seconds', desc: 'Pause silently for 3 full seconds during turn-taking so your child can initiate.' },
+            { title: '2. Name the Feeling', desc: 'Link facial cues in daily moments: "Your eyes got wide—that looked surprising."' },
+            { title: '3. Praise Effort Specifically', desc: 'Highlight calm persistence: "I noticed how patiently you waited for the green light."' },
           ].map((tip) => (
-            <div key={tip.title} className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-1">
-              <div className="font-black text-sm text-slate-900 flex items-center gap-2">
-                <span>{tip.icon}</span>
-                <span>{tip.title}</span>
-              </div>
-              <p className="text-xs text-slate-600 font-medium leading-relaxed">{tip.desc}</p>
+            <div key={tip.title} className="p-4 rounded-2xl border border-slate-200/80 bg-white/80 space-y-1">
+              <div className="font-[var(--font-display)] font-bold text-sm text-slate-900">{tip.title}</div>
+              <p className="text-xs text-slate-600 leading-relaxed">{tip.desc}</p>
             </div>
           ))}
         </div>
       </SlideDrawer>
 
-      {/* Top 3D Navbar */}
-      <nav className="sticky top-0 z-40 bg-white/95 backdrop-blur-xl border-b-2 border-slate-200/80 shadow-xs">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      {/* Notifications Drawer */}
+      <SlideDrawer
+        open={notifDrawerOpen}
+        onClose={() => setNotifDrawerOpen(false)}
+        title="Updates & Sync"
+        subtitle={unreadNotifCount > 0 ? `${unreadNotifCount} unread` : 'All caught up'}
+        widthClass="max-w-md"
+      >
+        <div className="space-y-3">
+          {unreadNotifCount > 0 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleMarkAllParentNotifsRead}
+                className="text-xs font-bold text-[#1CB0F6] cursor-pointer"
+              >
+                Mark all read
+              </button>
+            </div>
+          )}
+          {notifications.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-slate-50 text-center text-xs text-slate-500">
+              Teacher approvals and home updates will appear here.
+            </div>
+          ) : (
+            notifications.map((n) => (
+              <div
+                key={n.id}
+                onClick={() => !n.is_read && handleMarkParentNotifRead(n.id)}
+                className={`p-3.5 rounded-2xl border cursor-pointer transition-colors ${
+                  n.is_read ? 'bg-white border-slate-200/80' : 'bg-amber-50/70 border-amber-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-xs text-slate-900">{n.title}</span>
+                  {!n.is_read && <span className="w-2 h-2 rounded-full bg-rose-500" />}
+                </div>
+                <p className="text-xs text-slate-600 mt-1">{n.body}</p>
+              </div>
+            ))
+          )}
+        </div>
+      </SlideDrawer>
+
+      {/* ── Sticky Frosted Glass Top Navbar ──────────────────────────────── */}
+      <div className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pointer-events-none">
+        <nav className="max-w-6xl mx-auto rounded-2xl glass-surface px-4 h-16 flex items-center justify-between gap-3 pointer-events-auto">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => {
                 playTapSound()
                 setMobileNavOpen(true)
               }}
-              aria-label="Open navigation menu"
-              className="md:hidden btn-3d btn-3d-slate w-9 h-9 rounded-xl flex items-center justify-center text-slate-700 font-black cursor-pointer"
+              aria-label="Open menu"
+              className="md:hidden w-9 h-9 rounded-xl glass-pill text-slate-700 flex items-center justify-center cursor-pointer"
             >
-              ☰
+              <Menu className="w-4 h-4" />
             </button>
-            <div className="w-10 h-10 bg-gradient-to-tr from-amber-500 to-orange-400 rounded-xl flex items-center justify-center text-xl text-white shadow-md shadow-amber-200 border-b-4 border-amber-700 shrink-0">
-              👨‍👩‍👧
-            </div>
-            <div>
-              <span className="font-black text-lg text-slate-900 tracking-tight">Parent Portal</span>
-              <span className="ml-2 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-amber-100 text-amber-800 hidden xl:inline">
-                Home Care &amp; Sync
-              </span>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                playTapSound()
+                setShowParentProfileModal(true)
+              }}
+              title="Edit Guardian Profile & Display Picture"
+              className="flex items-center gap-2.5 text-left cursor-pointer group bg-transparent border-0 p-0"
+            >
+              <UserAvatar avatar={parentAvatar} name={parentDisplayName} size="sm" />
+              <div>
+                <span className="font-[var(--font-display)] font-bold text-lg text-slate-900 group-hover:text-[#1CB0F6] transition-colors">
+                  Parent Portal
+                </span>
+                <span className="hidden xl:block text-[10px] font-bold text-slate-400">
+                  {parentDisplayName} • Edit DP
+                </span>
+              </div>
+            </button>
           </div>
 
-          {/* Balanced Animated Sliding Tabs */}
-          <div className="hidden md:flex items-center gap-1 tab-shell-3d">
-            {[
-              { id: 'progress' as ParentTab, label: '📊 Progress' },
-              { id: 'observation' as ParentTab, label: '🏡 Home Log' },
-              { id: 'feedback' as ParentTab, label: '⭐ Game Review' },
-              { id: 'messages' as ParentTab, label: '💬 Teacher Chat' },
-              { id: 'profile' as ParentTab, label: '👪 Family' },
-            ].map((tab) => {
-              const isActive = activeTab === tab.id
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => switchParentTab(tab.id)}
-                  className={`relative px-3.5 py-1.5 rounded-xl text-xs font-black transition-colors cursor-pointer ${
-                    isActive ? 'text-indigo-700' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId="parent-tab-pill"
-                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                      className="absolute inset-0 bg-white rounded-xl shadow-sm border border-slate-200/80 border-b-2"
-                    />
-                  )}
-                  <span className="relative z-10">{tab.label}</span>
-                </button>
-              )
-            })}
+          <div className="hidden md:block">
+            <FloatingPageDock<ParentTab>
+              layoutId="parent-main-dock"
+              activeId={activeTab}
+              onChange={switchParentTab}
+              items={navDockItems}
+            />
           </div>
 
           <div className="flex items-center gap-2">
@@ -568,17 +633,13 @@ export default function ParentDashboard() {
               type="button"
               onClick={() => {
                 playTapSound()
-                setNotifDrawerOpen(true)
+                setShowParentProfileModal(true)
               }}
-              title="Notifications & Teacher Approvals"
-              className="btn-3d btn-3d-slate px-2.5 py-1.5 rounded-xl text-xs font-black text-indigo-800 cursor-pointer flex items-center gap-1"
+              title="Profile & DP"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-pill hover:bg-white text-xs font-bold text-slate-700 cursor-pointer"
             >
-              <span>🔔</span>
-              {unreadNotifCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-rose-500 text-white">
-                  {unreadNotifCount}
-                </span>
-              )}
+              <Pencil className="w-3.5 h-3.5 text-[#1CB0F6]" />
+              <span className="hidden lg:inline">DP</span>
             </button>
             <button
               type="button"
@@ -586,1030 +647,865 @@ export default function ParentDashboard() {
                 playTapSound()
                 setHomeGuideOpen(true)
               }}
-              className="btn-3d btn-3d-slate hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-black text-emerald-700 cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-pill hover:bg-white text-xs font-bold text-emerald-700 cursor-pointer"
             >
-              <span>💡</span>
-              <span className="hidden lg:inline">Tips</span>
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Guide</span>
             </button>
+
             <button
+              type="button"
+              onClick={() => {
+                playTapSound()
+                setNotifDrawerOpen(true)
+              }}
+              aria-label="Notifications"
+              className="relative px-2.5 py-2 rounded-xl glass-pill hover:bg-white text-slate-700 flex items-center gap-1 cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white leading-none tabular-nums">
+                  {unreadNotifCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 playTapSound()
                 handleLogout()
               }}
-              className="btn-3d btn-3d-slate px-3 py-1.5 rounded-xl text-xs font-black text-rose-600 cursor-pointer"
+              aria-label="Sign out"
+              className="p-2 rounded-xl glass-pill hover:bg-rose-50 text-slate-500 hover:text-rose-600 cursor-pointer"
             >
-              Sign Out
+              <LogOut className="w-4 h-4" />
             </button>
           </div>
-        </div>
-      </nav>
+        </nav>
+      </div>
 
-      {/* Main Content Area */}
-      <main className="max-w-6xl mx-auto px-6 py-8">
+      {/* ── Main Content ──────────────────────────────────────────────────── */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-7 relative z-10 space-y-6">
         {loading ? (
-          <div className="space-y-6 animate-fadeInUp">
+          <div className="space-y-6">
             <SkeletonProfile360 />
-            <div className="grid md:grid-cols-2 gap-6">
-              <div className="p-6 bg-white rounded-3xl border border-slate-100 shadow-sm space-y-4">
-                <div className="h-6 w-48 rounded-lg skeleton-shimmer" />
-                <div className="space-y-3 pt-2">
-                  {Array.from({ length: 6 }).map((_, i) => (
-                    <div key={i} className="h-8 rounded-xl skeleton-shimmer" />
-                  ))}
-                </div>
-              </div>
-              <SkeletonCurriculum count={4} />
-            </div>
+            <SkeletonCurriculum count={4} />
           </div>
         ) : (
           <>
-            {/* Compact 3D Child Summary Header */}
-        {child && (
-          <div className="clay-card-3d p-5 bg-gradient-to-r from-amber-50/90 via-white to-sky-50/70 border-amber-200/90 border-b-amber-300 mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-amber-400 to-orange-400 p-0.5 shadow-md flex items-center justify-center shrink-0">
-                <div className="w-full h-full bg-white rounded-[14px] flex items-center justify-center text-3xl">
-                  {child.avatar === 'girl-1' ? '👧' : '👦'}
-                </div>
-              </div>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h1 className="text-xl font-black text-slate-900 tracking-tight">{child.full_name}</h1>
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-indigo-100 text-indigo-800 font-mono">
-                    {child.student_id || child.id}
-                  </span>
-                  <span className="text-xs font-bold text-slate-500">
-                    • {child.class_name || 'Sunflower Room'} • Age {child.age || 7}
-                  </span>
-                </div>
-                {child.latest_teacher_note && (
-                  <p className="text-xs text-amber-900 italic font-medium bg-amber-100/60 px-3 py-1 rounded-xl border border-amber-200/60 inline-block">
-                    💬 <strong>Teacher Note:</strong> &ldquo;{child.latest_teacher_note.notes || child.latest_teacher_note}&rdquo;
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 flex-wrap">
-              {children.length > 1 && (
-                <select
-                  value={child.id}
-                  onChange={e => {
-                    const c = children.find(item => item.id === e.target.value)
-                    if (c) {
-                      setSelectedChild(c)
-                      loadMessages(c.id)
-                      loadParentCoach(c.id, parentProfile?.id)
-                    }
-                  }}
-                  className="px-3 py-2 rounded-xl text-xs font-bold border-2 border-amber-300 bg-white cursor-pointer"
-                >
-                  {children.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.full_name} ({c.id})
-                    </option>
-                  ))}
-                </select>
-              )}
-              <button
-                onClick={() => loadReport(child.id)}
-                className="btn-3d btn-3d-blue px-4 py-2 rounded-xl text-xs font-black cursor-pointer flex items-center gap-1.5 text-white"
-              >
-                <span>📑</span> Full Report
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* TAB PANELS WITH SMOOTH SLIDING TRANSITION */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, x: 18 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -18 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          >
-        {/* TAB 1: CHILD PROGRESS, AI HOME COACH & LEARNING PATH */}
-        {activeTab === 'progress' && child && (
-          <div className="space-y-6">
-          <div className="clay-card-3d p-5 bg-gradient-to-r from-emerald-50/90 via-teal-50/80 to-sky-50/90 border-emerald-200/90 border-b-emerald-300 space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-start gap-3.5">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-500 text-white flex items-center justify-center text-xl shadow-sm shrink-0">
-                  💡
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
-                      AI Home Coach &amp; Teacher-Synced Plans
+            {/* Compact Child Context Bar */}
+            {child && (
+              <div className="glass-surface-elevated p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playTapSound()
+                      setShowChildEditModal(true)
+                    }}
+                    title="Edit Child Display Picture & Name"
+                    className="relative group cursor-pointer bg-transparent border-0 p-0 shrink-0"
+                  >
+                    <UserAvatar avatar={childAvatar} name={childDisplayName} size="md" />
+                    <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-white border border-slate-200 shadow-xs flex items-center justify-center text-slate-600 group-hover:text-[#1CB0F6]">
+                      <Pencil className="w-2.5 h-2.5" />
                     </span>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
-                        attentionStatus === 're_engage_needed'
-                          ? 'bg-rose-100 text-rose-800 border-rose-300'
-                          : attentionStatus === 'mild_drift'
-                          ? 'bg-amber-100 text-amber-800 border-amber-300'
-                          : 'bg-sky-100 text-sky-800 border-sky-300'
-                      }`}
-                    >
-                      {attentionStatus === 're_engage_needed'
-                        ? '⏸️ Gentle Reset Suggested'
-                        : attentionStatus === 'mild_drift'
-                        ? '👀 Light Attention Support'
-                        : '✨ Steady Focus Momentum'}
-                    </span>
-                    {behavioralInsights && (
-                      <span className="text-[11px] font-bold text-slate-500">
-                        Confidence: {Math.round((behavioralInsights.confidence_score || 0.7) * 100)}%
+                  </button>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h1 className="font-[var(--font-display)] font-bold text-xl text-slate-900">
+                        {childDisplayName}
+                      </h1>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-500/12 text-indigo-700">
+                        {child.student_id || child.id}
                       </span>
-                    )}
-                  </div>
-                  <h3 className="font-extrabold text-sm text-slate-800">
-                    Personalized Home Follow-Ups for {child.full_name}
-                  </h3>
-                  {behavioralInsights?.growth_areas && behavioralInsights.growth_areas.length > 0 && (
-                    <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                      <span className="font-bold text-slate-500">Priority Targets:</span>
-                      {behavioralInsights.growth_areas.slice(0, 3).map((g, i) => (
-                        <span key={i} className="px-2 py-0.5 rounded-md bg-white/80 border border-emerald-200 font-bold text-emerald-800">
-                          {g}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => handleRefreshParentRecs(child.id)}
-                  disabled={refreshingRecs}
-                  className="btn-3d btn-3d-green px-3.5 py-2 rounded-xl text-xs font-black text-white cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
-                >
-                  <span>{refreshingRecs ? '⏳' : '🔄'}</span>
-                  <span>{refreshingRecs ? 'Syncing...' : 'Refresh Tips'}</span>
-                </button>
-              </div>
-            </div>
-
-            {parentRecs.length === 0 ? (
-              <div className="p-4 bg-white/80 rounded-2xl border border-emerald-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
-                <span>
-                  Generate a personalized home routine synced with {child.full_name}&apos;s latest sessions.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleRefreshParentRecs(child.id)}
-                  className="btn-3d btn-3d-blue px-4 py-2 rounded-xl text-xs font-black text-white shrink-0 cursor-pointer"
-                >
-                  ⚡ Generate Plan
-                </button>
-              </div>
-            ) : (
-              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {parentRecs.slice(0, 3).map(rec => {
-                  const linkedGame = rec.recommended_game_id ? getGameById(rec.recommended_game_id) : null
-                  const isDone = rec.status === 'completed'
-                  return (
-                    <div
-                      key={rec.id}
-                      className={`p-4 rounded-2xl border-2 transition-all flex flex-col justify-between gap-3 ${
-                        isDone
-                          ? 'bg-emerald-50/60 border-emerald-300/80 opacity-85'
-                          : 'bg-white border-emerald-200/80 shadow-xs hover:shadow-md'
-                      }`}
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200">
-                            {rec.focus_domain}
-                          </span>
-                          {rec.teacher_approved === 1 && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                              ✓ Teacher Synced
-                            </span>
-                          )}
-                        </div>
-                        <h4 className="font-black text-sm text-slate-900 leading-snug">{rec.title}</h4>
-                        <p className="text-xs text-slate-600 leading-relaxed">{rec.home_activity}</p>
-
-                        {(rec.sensory_tip || rec.co_regulation_cue) && (
-                          <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70 space-y-1 text-[11px] text-amber-950">
-                            {rec.sensory_tip && (
-                              <div><strong className="font-black">Sensory:</strong> {rec.sensory_tip}</div>
-                            )}
-                            {rec.co_regulation_cue && (
-                              <div><strong className="font-black">Co-Reg:</strong> {rec.co_regulation_cue}</div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                        {linkedGame ? (
-                          <Link
-                            to={`/kid/games/${linkedGame.id}`}
-                            className="text-[11px] font-black text-indigo-600 hover:text-indigo-800 flex items-center gap-1"
-                          >
-                            <span>{linkedGame.icon}</span>
-                            <span>Practice</span>
-                          </Link>
-                        ) : (
-                          <span className="text-[11px] font-bold text-slate-400">Routine</span>
-                        )}
-
-                        {isDone ? (
-                          <span className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            ✓ Done
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleCompleteParentRec(rec.id)}
-                            disabled={completingRecId === rec.id}
-                            className="btn-3d btn-3d-green px-3 py-1.5 rounded-xl text-[11px] font-black text-white cursor-pointer disabled:opacity-60"
-                          >
-                            {completingRecId === rec.id ? '...' : '✓ Mark Done'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-6">
-            {/* Multi-Domain Behavioral Radar */}
-            <div className="clay-card-3d p-6 space-y-4">
-              <h2 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
-                <span>📊</span> Developmental Practice Domains
-              </h2>
-              <p className="text-xs text-slate-500">
-                Tracked practice progress across 6 developmental skill areas:
-              </p>
-
-              <div className="space-y-3 pt-2">
-                {[
-                  { label: 'Motor Skills & Coordination', score: child.motor_skills, color: 'bg-emerald-500' },
-                  { label: 'Attention & Visual Focus', score: child.attention_focus, color: 'bg-sky-500' },
-                  { label: 'Emotion Recognition', score: child.emotion_recognition, color: 'bg-amber-500' },
-                  { label: 'Communication & Speech', score: child.communication_language, color: 'bg-indigo-500' },
-                  { label: 'Social Turn-Taking', score: child.social_interaction, color: 'bg-purple-500' },
-                  { label: 'Daily Living Routines', score: child.daily_living, color: 'bg-teal-500' },
-                ].map((d, i) => {
-                  const pct = Math.round((d.score || 0.6) * 100)
-                  return (
-                    <div key={i} className="p-3 bg-slate-50 rounded-xl border border-slate-100">
-                      <div className="flex justify-between items-center text-xs font-bold mb-1">
-                        <span className="text-slate-700">{d.label}</span>
-                        <span className="text-slate-900">{pct}%</span>
-                      </div>
-                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                        <div className={`h-full rounded-full ${d.color}`} style={{ width: `${pct}%` }}></div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-
-            {/* Approved Learning Path Sequence */}
-            <div className="clay-card-3d p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
-                  <span>🎯</span> Teacher-Approved Learning Quests
-                </h2>
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-indigo-100 text-indigo-800">
-                  {(child.assignments || []).filter((a: any) => a.status === 'completed').length} / {(child.assignments || []).length} Mastered
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                Curated specifically for {child.full_name} by Lead Educator Ms. Sarah Wilson. Non-assigned activities remain hidden to preserve a calm, focused schedule.
-              </p>
-
-              <div className="space-y-2.5 pt-2">
-                {(child.assignments || []).length === 0 ? (
-                  <div className="p-6 text-center text-slate-400 text-xs">
-                    Your educator is currently planning upcoming learning quests.
-                  </div>
-                ) : (
-                  (child.assignments || []).map((asg: any) => {
-                    const g = getGameById(asg.game_id)
-                    const isCompleted = asg.status === 'completed'
-                    const isUnlocked = asg.is_unlocked === 1 && !isCompleted
-                    return (
-                      <div
-                        key={asg.id}
-                        className={`p-3.5 rounded-2xl border-2 flex items-center justify-between text-xs transition-all ${
-                          isCompleted
-                            ? 'bg-emerald-50/70 border-emerald-200'
-                            : isUnlocked
-                            ? 'bg-blue-50/80 border-blue-400 ring-2 ring-blue-200 shadow-xs'
-                            : 'bg-slate-50 border-slate-200 opacity-65'
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          attentionStatus === 're_engage_needed'
+                            ? 'bg-rose-100 text-rose-800'
+                            : attentionStatus === 'mild_drift'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-500/15 text-emerald-800'
                         }`}
                       >
-                        <div className="flex items-center gap-3">
-                          <span className="w-6 h-6 rounded-full bg-white border border-slate-300 flex items-center justify-center font-bold text-[11px] text-slate-700">
-                            #{asg.sequence_order}
-                          </span>
-                          <span className="text-2xl">{g?.icon || '🎮'}</span>
-                          <div>
-                            <div className="font-bold text-slate-900">{g?.name || asg.game_id}</div>
-                            <div className="text-[11px] text-slate-500">
-                              Difficulty: <span className="capitalize font-semibold">{asg.difficulty || 'Easy'}</span> • Level {g?.level || 1}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                            isCompleted
-                              ? 'bg-emerald-200 text-emerald-800'
-                              : isUnlocked
-                              ? 'bg-blue-200 text-blue-900 animate-pulse font-extrabold'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}>
-                            {isCompleted ? '✓ Mastered' : isUnlocked ? '🎯 Active Quest' : '🔒 Locked'}
-                          </span>
-                          {isUnlocked && (
-                            <Link
-                              to={`/kid/games/${g?.id || asg.game_id}`}
-                              className="btn-3d btn-3d-blue px-3.5 py-1.5 rounded-xl text-xs font-bold text-white no-underline shadow-xs inline-flex items-center gap-1"
-                            >
-                              ▶ Play
-                            </Link>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })
-                )}
-              </div>
-            </div>
-          </div>
-          </div>
-        )}
-
-        {/* TAB 2: RECORD HOME OBSERVATION */}
-        {activeTab === 'observation' && child && (
-          <div className="clay-card-3d max-w-2xl mx-auto p-8 space-y-6">
-            <div>
-              <h2 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-                <span>🏡</span> Home Routine Observation
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                Quickly tap ratings below—notes feed directly into {child.full_name}&apos;s AI coach and teacher updates.
-              </p>
-            </div>
-
-            {obsSavedMessage && (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
-                ✓ {obsSavedMessage}
-              </div>
-            )}
-
-            <form onSubmit={handleSubmitObservation} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {[
-                  { key: 'routine_transitions' as const, label: '🔄 Transitions', hint: '1 difficult → 5 smooth' },
-                  { key: 'communication_attempts' as const, label: '🗣️ Communication', hint: '1 minimal → 5 frequent' },
-                  { key: 'sensory_sensitivity' as const, label: '🔊 Sensory Reactivity', hint: '1 calm → 5 sensitive' },
-                ].map(item => (
-                  <div key={item.key} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
-                    <label className="block text-xs font-black text-slate-700">{item.label}</label>
-                    <div className="flex items-center gap-1">
-                      {[1, 2, 3, 4, 5].map(val => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() => {
-                            playTapSound()
-                            setObsForm(prev => ({ ...prev, [item.key]: val }))
-                          }}
-                          className={`flex-1 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer border ${
-                            obsForm[item.key] === val
-                              ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
-                          }`}
-                        >
-                          {val}
-                        </button>
-                      ))}
-                    </div>
-                    <span className="block text-[10px] text-slate-400">{item.hint}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">
-                  Regulation Strategies Used at Home
-                </label>
-                <input
-                  type="text"
-                  value={obsForm.regulation_strategies}
-                  onChange={e => setObsForm(prev => ({ ...prev, regulation_strategies: e.target.value }))}
-                  placeholder="e.g. Quiet music, visual countdown, cozy break"
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">
-                  Home Notes &amp; Milestones *
-                </label>
-                <textarea
-                  rows={4}
-                  required
-                  value={obsForm.home_notes}
-                  onChange={e => setObsForm(prev => ({ ...prev, home_notes: e.target.value }))}
-                  placeholder="Share dinner conversations, transitions, or new words used today..."
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="btn-3d btn-3d-amber w-full py-3 rounded-2xl font-black text-xs text-white cursor-pointer flex items-center justify-center gap-2"
-              >
-                <span>✓</span> Save Home Observation
-              </button>
-            </form>
-          </div>
-        )}
-
-        {/* TAB 3: GAME FEEDBACK */}
-        {activeTab === 'feedback' && child && (
-          <div className="clay-card-3d max-w-2xl mx-auto p-8 space-y-6">
-            <div>
-              <h2 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-                <span>⭐</span> Per-Game Session Review
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                Let the AI coach &amp; teacher know how a specific activity felt at home.
-              </p>
-            </div>
-
-            {feedbackSavedMessage && (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
-                ✓ {feedbackSavedMessage}
-              </div>
-            )}
-
-            <form onSubmit={handleSubmitFeedback} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Select Game</label>
-                <select
-                  value={feedbackForm.game_id}
-                  onChange={e => setFeedbackForm(prev => ({ ...prev, game_id: e.target.value }))}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold"
-                >
-                  {(child.assignments || []).length > 0 ? (
-                    (child.assignments || []).map((asg: any) => {
-                      const g = getGameById(asg.game_id)
-                      return (
-                        <option key={asg.id} value={asg.game_id}>
-                          #{asg.sequence_order}: {g?.name || asg.game_id} ({asg.difficulty || 'Easy'})
-                        </option>
-                      )
-                    })
-                  ) : (
-                    <>
-                      <option value="bubble-hunt">Bubble Hunt (Lvl 1)</option>
-                      <option value="follow-the-star">Follow the Star (Lvl 1)</option>
-                      <option value="pattern-trail">Pattern Trail (Lvl 1)</option>
-                      <option value="emotion-mirror">Emotion Mirror (Lvl 2)</option>
-                      <option value="talk-and-build">Talk &amp; Build (Lvl 3)</option>
-                    </>
-                  )}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {[
-                  { key: 'enjoyment_rating' as const, label: '😊 Enjoyment', activeCls: 'bg-emerald-600 text-white border-emerald-700' },
-                  { key: 'frustration_level' as const, label: '⚡ Frustration', activeCls: 'bg-rose-500 text-white border-rose-600' },
-                  { key: 'assistance_needed' as const, label: '🤝 Help Needed', activeCls: 'bg-indigo-600 text-white border-indigo-700' },
-                ].map(item => (
-                  <div key={item.key} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
-                    <label className="block text-xs font-black text-slate-700">{item.label}</label>
-                    <div className="flex items-center gap-1">
-                      {[1, 2, 3, 4, 5].map(val => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() => {
-                            playTapSound()
-                            setFeedbackForm(prev => ({ ...prev, [item.key]: val }))
-                          }}
-                          className={`flex-1 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer border ${
-                            feedbackForm[item.key] === val
-                              ? item.activeCls
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {val}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Comments &amp; Reactions</label>
-                <textarea
-                  rows={3}
-                  value={feedbackForm.comments}
-                  onChange={e => setFeedbackForm(prev => ({ ...prev, comments: e.target.value }))}
-                  placeholder="e.g. Loved Nutmeg the squirrel cheering, wanted another round!"
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="btn-3d btn-3d-blue w-full py-3 rounded-2xl font-black text-xs text-white cursor-pointer flex items-center justify-center gap-2"
-              >
-                <span>⭐</span> Submit Game Review
-              </button>
-            </form>
-          </div>
-        )}
-
-        {/* TAB 4: TEACHER MESSAGES */}
-        {activeTab === 'messages' && child && (
-          <div className="clay-card-3d max-w-3xl mx-auto overflow-hidden">
-            <div className="p-5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-              <div>
-                <h3 className="font-black text-base text-slate-900">Direct Chat with Lead Educator</h3>
-                <p className="text-xs text-slate-500">Teacher: Ms. Sarah Wilson • Re: {child.full_name}</p>
-              </div>
-              <span className="px-2.5 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800">
-                Active
-              </span>
-            </div>
-
-            <div className="p-6 space-y-4 max-h-96 min-h-[260px] overflow-y-auto bg-white">
-              {messages.map((m: any) => {
-                const isMe = m.sender_role === 'parent'
-                return (
-                  <div key={m.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`max-w-md p-4 rounded-2xl text-xs space-y-1 shadow-2xs ${
-                      isMe ? 'bg-amber-600 text-white' : 'bg-slate-100 text-slate-800'
-                    }`}>
-                      <div className={`font-bold text-[11px] ${isMe ? 'text-amber-200' : 'text-slate-500'}`}>
-                        {m.sender_name}
-                      </div>
-                      <p className="leading-relaxed">{m.content}</p>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className="px-4 pt-3 pb-1 bg-slate-50 border-t border-slate-100 flex flex-wrap gap-1.5">
-              {[
-                'We completed today’s home activity together!',
-                'Calm and engaged using visual timer cues.',
-                'Had mild sensitivity during transitions tonight.',
-              ].map((chip, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => setNewMessageText(chip)}
-                  className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white border border-slate-200 hover:border-amber-400 text-slate-600 cursor-pointer"
-                >
-                  + {chip}
-                </button>
-              ))}
-            </div>
-
-            <form onSubmit={handleSendMessage} className="p-4 bg-slate-50 flex gap-3">
-              <input
-                type="text"
-                value={newMessageText}
-                onChange={e => setNewMessageText(e.target.value)}
-                placeholder="Ask Ms. Wilson a question or share home feedback..."
-                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:outline-none focus:border-amber-500"
-              />
-              <button
-                type="submit"
-                className="btn-3d btn-3d-amber px-5 py-2.5 rounded-xl font-black text-xs text-white cursor-pointer flex items-center gap-1.5"
-              >
-                <span>💬</span> Send
-              </button>
-            </form>
-          </div>
-        )}
-
-        {/* TAB: PARENT & STUDENT PROFILE WITH CLEAN SUB-VIEWS */}
-        {activeTab === 'profile' && (
-          <div className="space-y-6 max-w-4xl mx-auto">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-                  <span>👪</span> Family Profile &amp; Account Access
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Review your child&apos;s school plan &amp; accommodations or manage login credentials.
-                </p>
-              </div>
-              <div className="tab-shell-3d flex items-center gap-1 self-start sm:self-auto">
-                {[
-                  { id: 'details' as const, label: '📋 Child & Guardian Info' },
-                  { id: 'security' as const, label: '🔐 Passwords & Child PIN' },
-                ].map(v => {
-                  const active = profileSubView === v.id
-                  return (
-                    <button
-                      key={v.id}
-                      onClick={() => {
-                        playFilterSelectSound()
-                        setProfileSubView(v.id)
-                      }}
-                      className={`relative px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
-                        active ? 'text-indigo-700' : 'text-slate-600'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="parent-profile-sub"
-                          transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                          className="absolute inset-0 bg-white rounded-xl shadow-xs border border-slate-200/80"
-                        />
-                      )}
-                      <span className="relative z-10">{v.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-
-            {profileSavedMsg && (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
-                ✓ {profileSavedMsg}
-              </div>
-            )}
-
-            {profileSubView === 'details' ? (
-            <div className="grid md:grid-cols-2 gap-6">
-              {/* Linked Student Card */}
-              <div className="clay-card-3d p-6 space-y-4">
-                <div className="flex items-center justify-between border-b pb-4">
-                  <div className="flex items-center gap-3">
-                    <span className="text-3xl">{child?.avatar === 'girl-1' ? '👧' : '👦'}</span>
-                    <div>
-                      <h3 className="font-extrabold text-base text-slate-900">{child?.full_name || 'Alex Miller'}</h3>
-                      <span className="text-xs text-slate-500">Student Profile</span>
-                    </div>
-                  </div>
-                  <span className="px-3 py-1 rounded-full text-xs font-black bg-indigo-100 text-indigo-800 border border-indigo-200 font-mono">
-                    ID: {child?.student_id || child?.id || 'STU-1001'}
-                  </span>
-                </div>
-
-                <div className="space-y-3 text-xs">
-                  <div className="flex justify-between p-2.5 bg-slate-50 rounded-xl">
-                    <span className="text-slate-500 font-medium">Age &amp; DOB:</span>
-                    <span className="font-bold text-slate-800">{child?.age || 7} yrs • {child?.dob || '2019-04-12'}</span>
-                  </div>
-                  <div className="flex justify-between p-2.5 bg-slate-50 rounded-xl">
-                    <span className="text-slate-500 font-medium">Classroom:</span>
-                    <span className="font-bold text-slate-800">{child?.class_name || 'Sunflower Room'}</span>
-                  </div>
-                  <div className="flex justify-between p-2.5 bg-slate-50 rounded-xl">
-                    <span className="text-slate-500 font-medium">Lead Educator:</span>
-                    <span className="font-bold text-emerald-700">Ms. Sarah Wilson</span>
-                  </div>
-                  <div className="p-3 bg-slate-50 rounded-xl space-y-1">
-                    <span className="text-slate-500 font-bold block">Individual Learning Goals:</span>
-                    <p className="text-slate-700">{child?.learning_objectives || 'Develop joint attention, practice reciprocal waiting, and enhance speech vocabulary.'}</p>
-                  </div>
-                  <div className="p-3 bg-slate-50 rounded-xl space-y-1">
-                    <span className="text-slate-500 font-bold block">Support &amp; Sensory Accommodations:</span>
-                    <p className="text-slate-700">{child?.support_requirements || 'Low auditory stress, visual countdown timer, positive reinforcement tokens.'}</p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Parent Account Details & Contact Form */}
-              <div className="clay-card-3d p-6 space-y-5">
-                <div className="flex items-center justify-between border-b pb-4">
-                  <div className="flex items-center gap-3">
-                    <span className="text-3xl">🏡</span>
-                    <div>
-                      <h3 className="font-extrabold text-base text-slate-900">{parentProfile?.display_name || name || 'Elena Miller'}</h3>
-                      <span className="text-xs font-bold text-slate-500 font-mono">@{parentProfile?.username || 'parent'}</span>
-                    </div>
-                  </div>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
-                    Verified Parent
-                  </span>
-                </div>
-
-                <form onSubmit={handleUpdateProfile} className="space-y-3.5 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">Guardian Full Name</label>
-                    <input
-                      type="text"
-                      value={profileForm.display_name}
-                      onChange={e => setProfileForm(prev => ({ ...prev, display_name: e.target.value }))}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">Relationship</label>
-                    <input
-                      type="text"
-                      value={profileForm.relationship}
-                      onChange={e => setProfileForm(prev => ({ ...prev, relationship: e.target.value }))}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-medium"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">Contact Email</label>
-                    <input
-                      type="email"
-                      value={profileForm.email}
-                      onChange={e => setProfileForm(prev => ({ ...prev, email: e.target.value }))}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">Contact Phone</label>
-                    <input
-                      type="tel"
-                      value={profileForm.phone}
-                      onChange={e => setProfileForm(prev => ({ ...prev, phone: e.target.value }))}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="btn-3d btn-3d-blue w-full py-2.5 rounded-xl font-black text-xs text-white cursor-pointer"
-                  >
-                    Save Contact Details
-                  </button>
-                </form>
-              </div>
-            </div>
-            ) : (
-            <div className="grid md:grid-cols-2 gap-6">
-              {/* Child Login PIN */}
-              <div className="clay-card-3d p-6 space-y-4">
-                <div className="flex items-center gap-3 border-b pb-4">
-                  <span className="text-2xl">🔑</span>
-                  <div>
-                    <h4 className="font-black text-base text-slate-900">Child Login PIN</h4>
-                    <p className="text-xs text-slate-500">Username: <strong className="font-mono text-indigo-700">@{child?.username || 'alex'}</strong></p>
-                  </div>
-                </div>
-
-                {childPinSuccess && (
-                  <div className="p-2.5 rounded-xl bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold">{childPinSuccess}</div>
-                )}
-                {childPinError && (
-                  <div className="p-2.5 rounded-xl bg-rose-100 border border-rose-300 text-rose-900 text-xs font-bold">{childPinError}</div>
-                )}
-
-                <form onSubmit={handleUpdateChildPin} className="space-y-3 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">New PIN / Password</label>
-                    <input
-                      type="text"
-                      value={childNewPin}
-                      onChange={e => setChildNewPin(e.target.value)}
-                      placeholder="e.g. 1234"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono font-bold"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Confirm PIN</label>
-                    <input
-                      type="text"
-                      value={childConfirmPin}
-                      onChange={e => setChildConfirmPin(e.target.value)}
-                      placeholder="Re-enter PIN"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono font-bold"
-                      required
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="btn-3d btn-3d-blue w-full py-2.5 rounded-xl font-black text-xs text-white cursor-pointer"
-                  >
-                    ✓ Update Child PIN
-                  </button>
-                </form>
-              </div>
-
-              {/* Parent Portal Password */}
-              <div className="clay-card-3d p-6 space-y-4">
-                <div className="flex items-center gap-3 border-b pb-4">
-                  <span className="text-2xl">🔐</span>
-                  <div>
-                    <h4 className="font-black text-base text-slate-900">Parent Portal Password</h4>
-                    <p className="text-xs text-slate-500">Keep your caregiver portal access secure.</p>
-                  </div>
-                </div>
-
-                {parentPasswordSuccess && (
-                  <div className="p-2.5 rounded-xl bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold">{parentPasswordSuccess}</div>
-                )}
-                {parentPasswordError && (
-                  <div className="p-2.5 rounded-xl bg-rose-100 border border-rose-300 text-rose-900 text-xs font-bold">{parentPasswordError}</div>
-                )}
-
-                <form onSubmit={handleUpdateParentPassword} className="space-y-3 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">New Password</label>
-                    <input
-                      type="password"
-                      value={parentNewPassword}
-                      onChange={e => setParentNewPassword(e.target.value)}
-                      placeholder="Min 3 characters"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Confirm Password</label>
-                    <input
-                      type="password"
-                      value={parentConfirmPassword}
-                      onChange={e => setParentConfirmPassword(e.target.value)}
-                      placeholder="Re-enter password"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono"
-                      required
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="btn-3d btn-3d-amber w-full py-2.5 rounded-xl font-black text-xs text-white cursor-pointer"
-                  >
-                    ✓ Update Parent Password
-                  </button>
-                </form>
-              </div>
-            </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 5: PRINTABLE REPORT */}
-        {activeTab === 'report' && reportData && (
-          <div className="clay-card-3d max-w-4xl mx-auto p-10 space-y-8">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-6">
-              <div>
-                <span className="text-xs font-extrabold uppercase tracking-widest text-indigo-600">
-                  Individual Student Progress Report
-                </span>
-                <h1 className="text-2xl font-black text-slate-900 mt-1">{reportData.title}</h1>
-                <p className="text-xs text-slate-500 mt-1">Generated: {reportData.generated_at}</p>
-              </div>
-              <div className="flex items-center gap-2 no-print">
-                <button
-                  onClick={() => switchParentTab('progress')}
-                  className="btn-3d btn-3d-slate px-3.5 py-2 rounded-xl text-xs font-black text-slate-700 cursor-pointer"
-                >
-                  ← Back
-                </button>
-                <button
-                  onClick={() => window.print()}
-                  className="btn-3d btn-3d-blue px-4 py-2 rounded-xl text-xs font-black text-white cursor-pointer flex items-center gap-1.5"
-                >
-                  <span>🖨️</span> Print / Save PDF
-                </button>
-              </div>
-            </div>
-
-            <div className="p-5 bg-slate-50 rounded-2xl border border-slate-100 grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
-              <div>
-                <span className="font-bold text-slate-400 block">CHILD NAME</span>
-                <span className="font-extrabold text-slate-800 text-sm">{reportData.student?.name}</span>
-              </div>
-              <div>
-                <span className="font-bold text-slate-400 block">STUDENT ID</span>
-                <span className="font-extrabold text-slate-800 text-sm">{reportData.student?.student_id}</span>
-              </div>
-              <div>
-                <span className="font-bold text-slate-400 block">CLASSROOM</span>
-                <span className="font-extrabold text-slate-800 text-sm">{reportData.student?.class}</span>
-              </div>
-              <div>
-                <span className="font-bold text-slate-400 block">TOTAL PRACTICE</span>
-                <span className="font-extrabold text-slate-800 text-sm">{reportData.student?.total_minutes} mins</span>
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              <h3 className="font-extrabold text-base text-slate-900">Skill Domain Index</h3>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                {Object.entries(reportData.radar_profile || {}).map(([dom, score]: any) => (
-                  <div key={dom} className="p-4 bg-slate-50 rounded-xl border border-slate-100">
-                    <div className="flex justify-between items-center text-xs font-bold mb-1">
-                      <span className="text-slate-700">{dom}</span>
-                      <span className="text-indigo-600">{score}%</span>
-                    </div>
-                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                      <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${score}%` }}></div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {Array.isArray(reportData.recommendations) && reportData.recommendations.length > 0 && (
-              <div className="space-y-3">
-                <h3 className="font-extrabold text-base text-slate-900">AI & Educator Action Recommendations</h3>
-                <div className="space-y-2.5">
-                  {reportData.recommendations.map((rec: any, idx: number) => (
-                    <div key={idx} className="p-4 rounded-xl bg-indigo-50/50 border border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <div className="font-extrabold text-xs text-slate-900">{rec.activity}</div>
-                        <div className="text-[11px] font-semibold text-indigo-700">{rec.target}</div>
-                        <p className="text-xs text-slate-600 mt-1">{rec.rationale}</p>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-white border border-indigo-200 text-indigo-800 shrink-0 self-start sm:self-center">
-                        {rec.status}
+                        {attentionStatus === 're_engage_needed'
+                          ? 'Gentle Reset Suggested'
+                          : attentionStatus === 'mild_drift'
+                          ? 'Light Focus Support'
+                          : 'Steady Focus'}
                       </span>
                     </div>
-                  ))}
+                    <p className="text-xs text-slate-500 font-medium mt-0.5">
+                      {childCustom.className || child.class_name || 'Sunflower Room'}
+                      {child.latest_teacher_note
+                        ? ` • Teacher: "${child.latest_teacher_note.notes || child.latest_teacher_note}"`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  {children.length > 1 && (
+                    <select
+                      value={child.id}
+                      onChange={(e) => {
+                        const c = children.find((item) => item.id === e.target.value)
+                        if (c) {
+                          setSelectedChild(c)
+                          loadMessages(c.id)
+                          loadParentCoach(c.id, parentProfile?.id)
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl text-xs font-bold glass-pill cursor-pointer focus:outline-none"
+                    >
+                      {children.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.full_name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <GlassButton3D variant="blue" onClick={() => loadReport(child.id)} className="px-4 py-2 text-xs">
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Progress Report</span>
+                  </GlassButton3D>
                 </div>
               </div>
             )}
 
-            <div className="p-4 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 text-xs italic leading-relaxed text-center">
-              ⚠️ {reportData.disclaimer}
-            </div>
-          </div>
-        )}
-          </motion.div>
-        </AnimatePresence>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, x: 14 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -14 }}
+                transition={{ duration: 0.2 }}
+              >
+                {/* TAB 1: OVERVIEW (Radar + Home Activities + Quest Path) */}
+                {activeTab === 'progress' && child && (
+                  <div className="space-y-6">
+                    <div className="grid lg:grid-cols-12 gap-6">
+                      {/* 6-Domain Radar Card */}
+                      <div className="lg:col-span-5 glass-surface-elevated p-6 space-y-4">
+                        <div>
+                          <h2 className="font-[var(--font-display)] font-bold text-lg text-slate-900">
+                            6-Domain Growth Radar
+                          </h2>
+                          <p className="text-xs text-slate-500">Visual balance across key skill areas</p>
+                        </div>
+
+                        <SkillRadarChart data={domainMetrics} accentHex="#FF9600" height={225} />
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          {domainMetrics.map((d) => (
+                            <div key={d.label} className="p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
+                              <div className="flex justify-between text-[11px] font-bold mb-1">
+                                <span className="text-slate-600 truncate">{d.shortLabel}</span>
+                                <AnimatedCounter value={Math.round(d.value)} suffix="%" className="text-slate-900" />
+                              </div>
+                              <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <motion.div
+                                  className={`h-full rounded-full ${d.barColor}`}
+                                  initial={{ width: 0 }}
+                                  animate={{ width: `${Math.round(d.value)}%` }}
+                                  transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Today's Synced Home Activities */}
+                      <div className="lg:col-span-7 glass-surface-elevated p-6 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h2 className="font-[var(--font-display)] font-bold text-lg text-slate-900">
+                              Today&apos;s Home Activities
+                            </h2>
+                            <p className="text-xs text-slate-500">
+                              Short playful follow-ups synced with school
+                            </p>
+                          </div>
+                          <GlassButton3D
+                            variant="frosted"
+                            onClick={() => handleRefreshParentRecs(child.id)}
+                            disabled={refreshingRecs}
+                            className="px-3 py-1.5 text-xs"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${refreshingRecs ? 'animate-spin' : ''}`} />
+                            <span>{refreshingRecs ? 'Syncing' : 'Refresh'}</span>
+                          </GlassButton3D>
+                        </div>
+
+                        {behavioralInsights?.growth_areas && behavioralInsights.growth_areas.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                            <span className="font-bold text-slate-400 uppercase tracking-wider">Focus:</span>
+                            {behavioralInsights.growth_areas.slice(0, 3).map((g, i) => (
+                              <span key={i} className="px-2.5 py-0.5 rounded-full glass-pill font-bold text-emerald-800">
+                                {g}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {parentRecs.length === 0 ? (
+                          <div className="p-8 rounded-2xl bg-slate-50/70 border border-dashed border-slate-200 text-center space-y-3">
+                            <p className="text-xs text-slate-500 font-medium">
+                              Generate a fresh daily routine synced with {child.full_name}&apos;s latest sessions.
+                            </p>
+                            <GlassButton3D variant="green" onClick={() => handleRefreshParentRecs(child.id)} className="px-4 py-2 text-xs">
+                              Generate Home Plan
+                            </GlassButton3D>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {parentRecs.slice(0, 3).map((rec) => {
+                              const linkedGame = rec.recommended_game_id ? getGameById(rec.recommended_game_id) : null
+                              const isDone = rec.status === 'completed'
+                              return (
+                                <div
+                                  key={rec.id}
+                                  className={`p-4 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                                    isDone
+                                      ? 'bg-emerald-50/60 border-emerald-200/80 opacity-80'
+                                      : 'bg-white/85 border-slate-200/80'
+                                  }`}
+                                >
+                                  <div className="space-y-1">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/12 text-indigo-700">
+                                        {rec.focus_domain}
+                                      </span>
+                                      {rec.teacher_approved === 1 && (
+                                        <span className="text-[10px] font-bold text-emerald-700">
+                                          ✓ Teacher Synced
+                                        </span>
+                                      )}
+                                    </div>
+                                    <h3 className="font-[var(--font-display)] font-bold text-sm text-slate-900">
+                                      {rec.title}
+                                    </h3>
+                                    <p className="text-xs text-slate-600 leading-relaxed">{rec.home_activity}</p>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {linkedGame && (
+                                      <Link
+                                        to={`/kid/games/${linkedGame.id}`}
+                                        className="px-3 py-1.5 rounded-xl glass-pill hover:bg-white text-xs font-bold text-sky-700 no-underline flex items-center gap-1"
+                                      >
+                                        <span>{linkedGame.icon}</span>
+                                        <span>Play</span>
+                                      </Link>
+                                    )}
+                                    {isDone ? (
+                                      <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 text-xs font-bold">
+                                        <CheckCircle2 className="w-3.5 h-3.5" /> Done
+                                      </span>
+                                    ) : (
+                                      <GlassButton3D
+                                        variant="green"
+                                        onClick={() => handleCompleteParentRec(rec.id)}
+                                        disabled={completingRecId === rec.id}
+                                        className="px-3.5 py-1.5 text-xs"
+                                      >
+                                        {completingRecId === rec.id ? 'Saving...' : 'Mark Done'}
+                                      </GlassButton3D>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Assigned Quest Sequence */}
+                    <div className="glass-surface-elevated p-6 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h2 className="font-[var(--font-display)] font-bold text-lg text-slate-900">
+                          Assigned Learning Quests
+                        </h2>
+                        <span className="px-3 py-1 rounded-full text-xs font-bold glass-pill text-slate-700 tabular-nums">
+                          {(child.assignments || []).filter((a: any) => a.status === 'completed').length} / {(child.assignments || []).length} Mastered
+                        </span>
+                      </div>
+
+                      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {(child.assignments || []).map((asg: any) => {
+                          const g = getGameById(asg.game_id)
+                          const isCompleted = asg.status === 'completed'
+                          const isUnlocked = asg.is_unlocked === 1 && !isCompleted
+                          return (
+                            <div
+                              key={asg.id}
+                              className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                                isCompleted
+                                  ? 'bg-emerald-50/70 border-emerald-200'
+                                  : isUnlocked
+                                  ? 'bg-sky-50/80 border-sky-300'
+                                  : 'bg-slate-50/80 border-slate-200 opacity-65'
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="text-2xl">{g?.icon || '🎮'}</span>
+                                <div className="min-w-0">
+                                  <div className="font-[var(--font-display)] font-bold text-sm text-slate-900 truncate">
+                                    {g?.name || asg.game_id}
+                                  </div>
+                                  <div className="text-[11px] font-medium text-slate-500 capitalize">
+                                    Step #{asg.sequence_order} • {asg.difficulty || 'easy'}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {isUnlocked ? (
+                                <GlassLink3D to={`/kid/games/${g?.id || asg.game_id}`} variant="blue" className="px-3 py-1.5 text-xs shrink-0">
+                                  <Play className="w-3 h-3 fill-current" /> Guide
+                                </GlassLink3D>
+                              ) : isCompleted ? (
+                                <CheckCircle2 className="w-5 h-5 text-[#58CC02] shrink-0" />
+                              ) : (
+                                <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    {/* AI Student Brief, Improvement Roadmap & Official PDF Download */}
+                    <AIStudentBriefCard
+                      student={{
+                        ...child,
+                        full_name: childDisplayName,
+                        class_name: childCustom.className || child.class_name,
+                        learning_objectives: childCustom.learningGoals || child.learning_objectives,
+                      }}
+                      assignments={child.assignments}
+                      behavioralInsights={behavioralInsights}
+                      attentionStatus={attentionStatus}
+                      portalSource="Parent Portal"
+                      downloadedBy={parentDisplayName}
+                      educatorName={teacherCustomName}
+                      guardianName={parentDisplayName}
+                      studentAvatar={childAvatar}
+                      onPrintView={() => loadReport(child.id)}
+                    />
+                  </div>
+                )}
+
+                {/* TAB 2: HOME OBSERVATION */}
+                {activeTab === 'observation' && child && (
+                  <div className="max-w-2xl mx-auto glass-surface-elevated p-6 sm:p-8 space-y-5">
+                    <div>
+                      <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900">
+                        Record Home Observation
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Share how daily routines and communication went at home today.
+                      </p>
+                    </div>
+
+                    {obsSavedMessage && (
+                      <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
+                        {obsSavedMessage}
+                      </div>
+                    )}
+
+                    <form onSubmit={handleSubmitObservation} className="space-y-4">
+                      <div className="grid sm:grid-cols-3 gap-3">
+                        <SegmentedRating
+                          label="Transitions"
+                          hint="1 hard • 5 smooth"
+                          value={obsForm.routine_transitions}
+                          onChange={(v) => setObsForm((p) => ({ ...p, routine_transitions: v }))}
+                        />
+                        <SegmentedRating
+                          label="Communication"
+                          hint="1 rare • 5 frequent"
+                          value={obsForm.communication_attempts}
+                          onChange={(v) => setObsForm((p) => ({ ...p, communication_attempts: v }))}
+                        />
+                        <SegmentedRating
+                          label="Sensory Comfort"
+                          hint="1 calm • 5 sensitive"
+                          value={obsForm.sensory_sensitivity}
+                          onChange={(v) => setObsForm((p) => ({ ...p, sensory_sensitivity: v }))}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                          Helpful Calming Strategies
+                        </label>
+                        <input
+                          type="text"
+                          value={obsForm.regulation_strategies}
+                          onChange={(e) => setObsForm((p) => ({ ...p, regulation_strategies: e.target.value }))}
+                          placeholder="e.g. Visual countdown timer, quiet breathing break"
+                          className="w-full px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white/85 text-xs font-medium focus:border-[#1CB0F6] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                          Notes for Teacher *
+                        </label>
+                        <textarea
+                          rows={4}
+                          required
+                          value={obsForm.home_notes}
+                          onChange={(e) => setObsForm((p) => ({ ...p, home_notes: e.target.value }))}
+                          placeholder="Share dinner conversations, playtime turns, or new words..."
+                          className="w-full px-4 py-3 rounded-2xl border-2 border-slate-200/80 bg-white/85 text-xs font-medium focus:border-[#1CB0F6] focus:outline-none"
+                        />
+                      </div>
+
+                      <GlassButton3D type="submit" variant="amber" className="w-full py-3.5 text-sm">
+                        Save Home Observation
+                      </GlassButton3D>
+                    </form>
+                  </div>
+                )}
+
+                {/* TAB 3: GAME FEEDBACK */}
+                {activeTab === 'feedback' && child && (
+                  <div className="max-w-2xl mx-auto glass-surface-elevated p-6 sm:p-8 space-y-5">
+                    <div>
+                      <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900">
+                        Quest Session Feedback
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Rate how your child responded to a game to tune future difficulty.
+                      </p>
+                    </div>
+
+                    {feedbackSavedMessage && (
+                      <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
+                        {feedbackSavedMessage}
+                      </div>
+                    )}
+
+                    <form onSubmit={handleSubmitFeedback} className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1.5">Game</label>
+                        <select
+                          value={feedbackForm.game_id}
+                          onChange={(e) => setFeedbackForm((p) => ({ ...p, game_id: e.target.value }))}
+                          className="w-full px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white/90 text-xs font-bold focus:border-[#1CB0F6] focus:outline-none"
+                        >
+                          {(child.assignments || []).length > 0 ? (
+                            (child.assignments || []).map((asg: any) => {
+                              const g = getGameById(asg.game_id)
+                              return (
+                                <option key={asg.id} value={asg.game_id}>
+                                  Step #{asg.sequence_order}: {g?.name || asg.game_id}
+                                </option>
+                              )
+                            })
+                          ) : (
+                            <>
+                              <option value="bubble-hunt">Bubble Hunt</option>
+                              <option value="emotion-mirror">Emotion Mirror</option>
+                              <option value="talk-and-build">Talk &amp; Build</option>
+                            </>
+                          )}
+                        </select>
+                      </div>
+
+                      <div className="grid sm:grid-cols-3 gap-3">
+                        <SegmentedRating
+                          label="Enjoyment"
+                          value={feedbackForm.enjoyment_rating}
+                          onChange={(v) => setFeedbackForm((p) => ({ ...p, enjoyment_rating: v }))}
+                          activeColor="bg-[#58CC02] text-white border-[#46A302]"
+                        />
+                        <SegmentedRating
+                          label="Frustration"
+                          value={feedbackForm.frustration_level}
+                          onChange={(v) => setFeedbackForm((p) => ({ ...p, frustration_level: v }))}
+                          activeColor="bg-[#FF9600] text-white border-[#CC7700]"
+                        />
+                        <SegmentedRating
+                          label="Help Needed"
+                          value={feedbackForm.assistance_needed}
+                          onChange={(v) => setFeedbackForm((p) => ({ ...p, assistance_needed: v }))}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1.5">Comments</label>
+                        <textarea
+                          rows={3}
+                          value={feedbackForm.comments}
+                          onChange={(e) => setFeedbackForm((p) => ({ ...p, comments: e.target.value }))}
+                          placeholder="What worked well or felt challenging?"
+                          className="w-full px-4 py-3 rounded-2xl border-2 border-slate-200/80 bg-white/85 text-xs font-medium focus:border-[#1CB0F6] focus:outline-none"
+                        />
+                      </div>
+
+                      <GlassButton3D type="submit" variant="blue" className="w-full py-3.5 text-sm">
+                        Submit Feedback
+                      </GlassButton3D>
+                    </form>
+                  </div>
+                )}
+
+                {/* TAB 4: MESSAGES */}
+                {activeTab === 'messages' && child && (
+                  <div className="max-w-3xl mx-auto glass-surface-elevated overflow-hidden">
+                    <div className="p-5 border-b border-slate-200/70 flex items-center justify-between bg-white/60">
+                      <div>
+                        <h2 className="font-[var(--font-display)] font-bold text-lg text-slate-900">
+                          Teacher Chat
+                        </h2>
+                        <p className="text-xs text-slate-500">Ms. Sarah Wilson • Lead Special Educator</p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-800">
+                        Connected
+                      </span>
+                    </div>
+
+                    <div className="p-5 space-y-3.5 max-h-96 overflow-y-auto bg-white/40">
+                      {messages.map((m: any) => {
+                        const isMe = m.sender_role === 'parent'
+                        return (
+                          <div key={m.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+                            <div
+                              className={`max-w-md px-4 py-3 rounded-2xl text-xs space-y-1 ${
+                                isMe
+                                  ? 'bg-[#FF9600] text-white shadow-sm'
+                                  : 'glass-surface text-slate-800'
+                              }`}
+                            >
+                              <div className={`font-bold text-[10px] ${isMe ? 'text-amber-100' : 'text-slate-400'}`}>
+                                {m.sender_name}
+                              </div>
+                              <p className="leading-relaxed">{m.content}</p>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+
+                    <form onSubmit={handleSendMessage} className="p-4 border-t border-slate-200/70 bg-white/70 flex gap-2.5">
+                      <input
+                        type="text"
+                        value={newMessageText}
+                        onChange={(e) => setNewMessageText(e.target.value)}
+                        placeholder="Send an update to Ms. Wilson..."
+                        className="flex-1 px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white text-xs font-medium focus:outline-none focus:border-[#FF9600]"
+                      />
+                      <GlassButton3D type="submit" variant="amber" className="px-5 py-2.5 text-xs">
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Send</span>
+                      </GlassButton3D>
+                    </form>
+                  </div>
+                )}
+
+                {/* TAB 5: PROFILE & PIN */}
+                {activeTab === 'profile' && (
+                  <div className="max-w-4xl mx-auto grid md:grid-cols-2 gap-6">
+                    {/* Child Student Card + PIN Reset */}
+                    <div className="glass-surface-elevated p-6 space-y-5">
+                      <div className="flex items-center justify-between border-b border-slate-200/70 pb-4">
+                        <div className="flex items-center gap-3">
+                          <UserAvatar avatar={childAvatar} name={childDisplayName} size="md" />
+                          <div>
+                            <h3 className="font-[var(--font-display)] font-bold text-lg text-slate-900">
+                              {childDisplayName}
+                            </h3>
+                            <span className="text-xs font-mono text-indigo-700 font-bold">
+                              {child?.student_id || child?.id || 'STU-1001'}
+                            </span>
+                          </div>
+                        </div>
+                        <GlassButton3D
+                          variant="frosted"
+                          onClick={() => setShowChildEditModal(true)}
+                          className="px-3 py-1.5 text-xs"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit DP &amp; Name</span>
+                        </GlassButton3D>
+                      </div>
+
+                      <div className="space-y-2 text-xs">
+                        <div className="p-3 rounded-2xl bg-slate-50/80">
+                          <span className="font-bold text-slate-500 block mb-0.5">Learning Goals</span>
+                          <p className="text-slate-700">{child?.learning_objectives || 'Joint attention, turn-taking, and expressive speech.'}</p>
+                        </div>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-sky-50/70 border border-sky-200/80 space-y-3">
+                        <div className="flex items-center gap-2 font-[var(--font-display)] font-bold text-sm text-sky-950">
+                          <KeyRound className="w-4 h-4 text-[#1CB0F6]" />
+                          <span>Child Login PIN</span>
+                        </div>
+                        {childPinSuccess && <div className="text-xs font-bold text-emerald-700">{childPinSuccess}</div>}
+                        {childPinError && <div className="text-xs font-bold text-rose-600">{childPinError}</div>}
+                        <form onSubmit={handleUpdateChildPin} className="space-y-2.5 text-xs">
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={childNewPin}
+                              onChange={(e) => setChildNewPin(e.target.value)}
+                              placeholder="New PIN (e.g. 1234)"
+                              className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                              required
+                            />
+                            <input
+                              type="text"
+                              value={childConfirmPin}
+                              onChange={(e) => setChildConfirmPin(e.target.value)}
+                              placeholder="Confirm PIN"
+                              className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                              required
+                            />
+                          </div>
+                          <GlassButton3D type="submit" variant="blue" className="w-full py-2.5 text-xs">
+                            Update Child PIN
+                          </GlassButton3D>
+                        </form>
+                      </div>
+                    </div>
+
+                    {/* Guardian Contact + Portal Password */}
+                    <div className="glass-surface-elevated p-6 space-y-5">
+                      <div className="flex items-center justify-between border-b border-slate-200/70 pb-4">
+                        <div className="flex items-center gap-3">
+                          <UserAvatar avatar={parentAvatar} name={parentDisplayName} size="md" />
+                          <div>
+                            <h3 className="font-[var(--font-display)] font-bold text-lg text-slate-900">
+                              {parentDisplayName}
+                            </h3>
+                            <span className="text-xs font-mono text-slate-400">@{parentProfile?.username || 'parent'}</span>
+                          </div>
+                        </div>
+                        <GlassButton3D
+                          variant="frosted"
+                          onClick={() => setShowParentProfileModal(true)}
+                          className="px-3 py-1.5 text-xs"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit DP</span>
+                        </GlassButton3D>
+                      </div>
+
+                      {profileSavedMsg && <div className="text-xs font-bold text-emerald-700">{profileSavedMsg}</div>}
+
+                      <form onSubmit={handleUpdateProfile} className="space-y-3 text-xs">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <input
+                            type="text"
+                            value={profileForm.display_name}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, display_name: e.target.value }))}
+                            placeholder="Guardian name"
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white/90 font-semibold"
+                          />
+                          <input
+                            type="text"
+                            value={profileForm.relationship}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, relationship: e.target.value }))}
+                            placeholder="Relationship"
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white/90 font-semibold"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <input
+                            type="email"
+                            value={profileForm.email}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, email: e.target.value }))}
+                            placeholder="Email"
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white/90 font-mono"
+                          />
+                          <input
+                            type="tel"
+                            value={profileForm.phone}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, phone: e.target.value }))}
+                            placeholder="Phone"
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white/90 font-mono"
+                          />
+                        </div>
+                        <GlassButton3D type="submit" variant="frosted" className="w-full py-2.5 text-xs">
+                          Save Contact Details
+                        </GlassButton3D>
+                      </form>
+
+                      <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3">
+                        <span className="font-[var(--font-display)] font-bold text-sm text-slate-800 block">
+                          Change Portal Password
+                        </span>
+                        {parentPasswordSuccess && <div className="text-xs font-bold text-emerald-700">{parentPasswordSuccess}</div>}
+                        {parentPasswordError && <div className="text-xs font-bold text-rose-600">{parentPasswordError}</div>}
+                        <form onSubmit={handleUpdateParentPassword} className="space-y-2.5 text-xs">
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="password"
+                              value={parentNewPassword}
+                              onChange={(e) => setParentNewPassword(e.target.value)}
+                              placeholder="New password"
+                              className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                              required
+                            />
+                            <input
+                              type="password"
+                              value={parentConfirmPassword}
+                              onChange={(e) => setParentConfirmPassword(e.target.value)}
+                              placeholder="Confirm"
+                              className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                              required
+                            />
+                          </div>
+                          <GlassButton3D type="submit" variant="amber" className="w-full py-2.5 text-xs">
+                            Update Password
+                          </GlassButton3D>
+                        </form>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 6: REPORT */}
+                {activeTab === 'report' && reportData && child && (
+                  <div className="max-w-4xl mx-auto space-y-6">
+                    <AIStudentBriefCard
+                      student={{
+                        ...child,
+                        ...reportData.student,
+                        full_name: childDisplayName,
+                        radar_profile: reportData.radar_profile,
+                        session_history: reportData.session_history || child.session_history,
+                      }}
+                      assignments={child.assignments}
+                      behavioralInsights={behavioralInsights}
+                      attentionStatus={attentionStatus}
+                      portalSource="Parent Portal"
+                      downloadedBy={parentDisplayName}
+                      educatorName={teacherCustomName}
+                      guardianName={parentDisplayName}
+                      studentAvatar={childAvatar}
+                      onPrintView={() => window.print()}
+                    />
+
+                    <div className="glass-surface-elevated p-7 sm:p-10 space-y-7">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5">
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
+                          Individual Progress Summary
+                        </span>
+                        <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900 mt-1">
+                          {reportData.title}
+                        </h2>
+                        <p className="text-xs text-slate-400">Generated {reportData.generated_at}</p>
+                      </div>
+                      <GlassButton3D variant="blue" onClick={() => window.print()} className="px-4 py-2 text-xs no-print">
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Print / PDF</span>
+                      </GlassButton3D>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-50 grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
+                      <div>
+                        <span className="font-bold text-slate-400 block">NAME</span>
+                        <span className="font-bold text-slate-800">{reportData.student?.name}</span>
+                      </div>
+                      <div>
+                        <span className="font-bold text-slate-400 block">ID</span>
+                        <span className="font-mono font-bold text-slate-800">{reportData.student?.student_id}</span>
+                      </div>
+                      <div>
+                        <span className="font-bold text-slate-400 block">CLASSROOM</span>
+                        <span className="font-bold text-slate-800">{reportData.student?.class}</span>
+                      </div>
+                      <div>
+                        <span className="font-bold text-slate-400 block">PRACTICE TIME</span>
+                        <span className="font-bold text-slate-800 tabular-nums">{reportData.student?.total_minutes} mins</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                      {Object.entries(reportData.radar_profile || {}).map(([dom, score]: any) => (
+                        <div key={dom} className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100">
+                          <div className="flex justify-between text-xs font-bold mb-1.5">
+                            <span className="text-slate-700">{dom}</span>
+                            <span className="text-[#1CB0F6] tabular-nums">{score}%</span>
+                          </div>
+                          <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
+                            <div className="h-full bg-[#1CB0F6] rounded-full" style={{ width: `${score}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-100/80 text-slate-500 text-xs italic text-center">
+                      {reportData.disclaimer}
+                    </div>
+                  </div>
+                </div>
+                )}
+              </motion.div>
+            </AnimatePresence>
           </>
         )}
       </main>
 
-      <SlideDrawer
-        open={notifDrawerOpen}
-        onClose={() => setNotifDrawerOpen(false)}
-        title="Notifications & Teacher Sync"
-        subtitle={unreadNotifCount > 0 ? `${unreadNotifCount} unread updates` : 'All caught up'}
-        widthClass="max-w-md"
-      >
-        <div className="space-y-4">
-          {notifications.length > 0 && unreadNotifCount > 0 && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleMarkAllParentNotifsRead}
-                className="text-xs font-black text-indigo-600 hover:text-indigo-800 cursor-pointer"
-              >
-                ✓ Mark all as read
-              </button>
-            </div>
-          )}
+      <ProfileSettingsModal
+        open={showParentProfileModal}
+        onClose={() => setShowParentProfileModal(false)}
+        portalRole="parent"
+        accountKeyOverride={parentAccKey}
+        seed={{
+          displayName: parentDisplayName,
+          avatar: parentAvatar,
+          email: parentCustom.email || profileForm.email || parentProfile?.email || 'elena.miller@example.com',
+          phone: parentCustom.phone || profileForm.phone || parentProfile?.phone || '+1 (555) 234-5678',
+          relationship: parentCustom.relationship || profileForm.relationship || 'Mother / Guardian',
+        }}
+        onSaved={(saved) => {
+          setProfileForm((p) => ({
+            ...p,
+            display_name: saved.displayName || p.display_name,
+            email: saved.email || p.email,
+            phone: saved.phone || p.phone,
+            relationship: saved.relationship || p.relationship,
+          }))
+          setParentProfile((prev: any) => (prev ? { ...prev, display_name: saved.displayName, avatar: saved.avatar } : prev))
+        }}
+      />
 
-          {notifications.length === 0 ? (
-            <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
-              No updates yet. Teacher approvals and AI coaching alerts will appear here automatically.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {notifications.map(n => (
-                <div
-                  key={n.id}
-                  onClick={() => {
-                    if (!n.is_read) handleMarkParentNotifRead(n.id)
-                  }}
-                  className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                    n.is_read
-                      ? 'bg-white border-slate-200/80'
-                      : 'bg-indigo-50/80 border-indigo-300 shadow-xs'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-black text-xs text-slate-900">{n.title}</span>
-                    {!n.is_read && (
-                      <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">{n.body}</p>
-                  <div className="text-[10px] font-mono text-slate-400 mt-2">
-                    {n.created_at ? new Date(n.created_at).toLocaleString() : 'Recent'}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </SlideDrawer>
+      <ProfileSettingsModal
+        open={showChildEditModal}
+        onClose={() => setShowChildEditModal(false)}
+        portalRole="kid"
+        accountKeyOverride={childAccKey}
+        seed={{
+          displayName: childDisplayName,
+          avatar: childAvatar,
+          className: childCustom.className || child?.class_name || 'Sunflower Room',
+          age: childCustom.age ?? child?.age ?? 7,
+          learningGoals: childCustom.learningGoals || child?.learning_objectives,
+          studentId: child?.student_id || child?.id || 'STU-1001',
+        }}
+        onSaved={(saved) => {
+          setChildren((prev) =>
+            prev.map((c) =>
+              c.id === (child?.id || c.id)
+                ? { ...c, full_name: saved.displayName, avatar: saved.avatar, age: saved.age }
+                : c
+            )
+          )
+          setSelectedChild((prev: any) =>
+            prev ? { ...prev, full_name: saved.displayName, avatar: saved.avatar, age: saved.age } : prev
+          )
+        }}
+      />
     </div>
   )
 }

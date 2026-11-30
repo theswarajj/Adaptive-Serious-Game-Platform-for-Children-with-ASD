@@ -504,8 +504,83 @@ export const apiGetStudentReport = (studentId: string) =>
 export const apiGetParentProfile = (parentId?: string) =>
   apiFetch<{ parent: any; children: any[] }>(`/parent/profile${parentId ? `?parent_id=${parentId}` : ''}`)
 
-export const apiUpdateParentProfile = (data: { display_name?: string; email?: string; phone?: string; relationship?: string; password?: string }) =>
+export const apiUpdateParentProfile = (data: {
+  display_name?: string
+  email?: string
+  phone?: string
+  relationship?: string
+  avatar?: string
+  password?: string
+}) =>
   apiFetch<{ success: boolean; message: string }>('/parent/profile', {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  })
+
+export const apiUpdateStudentSelfProfile = (
+  studentId: string,
+  data: {
+    full_name?: string
+    avatar?: string
+    age?: number
+    learning_objectives?: string
+    support_requirements?: string
+  }
+) =>
+  apiFetch<{ success: boolean; student_id: string; message: string }>(`/students/${studentId}/profile`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  })
+
+export const apiGetTeacherProfile = () =>
+  apiFetch<{
+    id: string
+    username: string
+    display_name: string
+    email?: string
+    phone?: string
+    avatar?: string
+  }>('/teacher/profile')
+
+export const apiUpdateTeacherProfile = (data: {
+  display_name?: string
+  email?: string
+  phone?: string
+  avatar?: string
+}) =>
+  apiFetch<{ success: boolean; message: string }>('/teacher/profile', {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  })
+
+export interface BandCertificatePayload {
+  id?: string
+  student_id: string
+  certified?: boolean
+  ai_suggested_band: number
+  ai_breakdown_json?: string
+  teacher_final_band: number
+  band_tier_label?: string
+  educator_remarks?: string
+  verified_by_teacher?: string
+  certified_at?: string
+}
+
+export const apiGetStudentBandCertificate = (studentId: string) =>
+  apiFetch<BandCertificatePayload>(`/students/${studentId}/band-certificate`)
+
+export const apiSaveStudentBandCertificate = (
+  studentId: string,
+  data: {
+    ai_suggested_band: number
+    ai_breakdown_json?: string
+    teacher_final_band: number
+    band_tier_label?: string
+    educator_remarks?: string
+    verified_by_teacher?: string
+  }
+) =>
+  apiFetch<BandCertificatePayload>(`/teacher/students/${studentId}/band-certificate`, {
     method: 'PUT',
     body: JSON.stringify(data),
   })

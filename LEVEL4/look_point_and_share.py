@@ -18,7 +18,10 @@ import numpy as np
 import random
 import time
 import math
-import winsound
+try:
+    import winsound
+except Exception:
+    winsound = None
 import threading
 
 def play_success_sound():
@@ -215,10 +218,24 @@ def draw_score(canvas, score, total):
 # ==================== Main ====================
 
 def main():
-    cap = cv2.VideoCapture(0)
+    try:
+        cv2.ocl.setUseOpenCL(False)
+        import ctypes, os
+        cv2.setNumThreads(min(6, max(2, (os.cpu_count() or 4) // 2)))
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    if not cap or not cap.isOpened():
+        cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("Could not open webcam.")
         return
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap.set(cv2.CAP_PROP_FPS, 60)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     hands = mp_hands.Hands(
         max_num_hands=1,
@@ -268,8 +285,8 @@ def main():
         canvas = cv2.resize(frame, (CANVAS_W, CANVAS_H))
         last_canvas = canvas
 
-        rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
-        small = cv2.resize(rgb, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_LINEAR)
+        small_bgr = cv2.resize(canvas, (480, 270), interpolation=cv2.INTER_LINEAR)
+        small = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
         small.flags.writeable = False
         results = hands.process(small)
 
@@ -339,14 +356,6 @@ def main():
             if p["animal"]["id"] == hold_id and locked_id is None:
                 draw_progress_ring(canvas, p["x"], p["y"], progress)
 
-            # Label Pill - clean neutral border (no yellow hint on target)
-            lbl = p["animal"]["label"]
-            ts = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_DUPLEX, 0.85, 2)[0]
-            pill_y = p["y"] + ICON_RADIUS + 38
-            cv2.rectangle(canvas, (p["x"] - ts[0]//2 - 12, pill_y - 20), (p["x"] + ts[0]//2 + 12, pill_y + 10), (20, 20, 30), -1)
-            border_c = (100, 255, 100) if (flash is True) else ((0, 100, 255) if (flash is False) else (180, 180, 200))
-            cv2.rectangle(canvas, (p["x"] - ts[0]//2 - 12, pill_y - 20), (p["x"] + ts[0]//2 + 12, pill_y + 10), border_c, 2)
-            cv2.putText(canvas, lbl, (p["x"] - ts[0]//2, pill_y + 3), cv2.FONT_HERSHEY_DUPLEX, 0.85, (255, 255, 255), 2)
 
         if finger_px:
             cv2.circle(canvas, finger_px, 18, (0, 150, 255), -1)

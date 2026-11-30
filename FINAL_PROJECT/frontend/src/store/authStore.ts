@@ -3,6 +3,30 @@ import { persist } from 'zustand/middleware'
 
 export type UserRole = 'kid' | 'parent' | 'teacher' | 'student'
 
+export interface AccountProfileData {
+  avatar?: string // 'preset:fox' | 'boy-1' | 'girl-1' | 'data:image/...'
+  displayName?: string
+  email?: string
+  phone?: string
+  bio?: string
+  className?: string
+  age?: number
+  relationship?: string
+  learningGoals?: string
+}
+
+export function getAccountProfileKey(
+  role: UserRole | null,
+  userId?: string,
+  childId?: string,
+  username?: string
+): string {
+  const r = role === 'student' ? 'kid' : role || 'guest'
+  if (r === 'kid') return `kid:${childId || username || 'STU-1001'}`
+  if (r === 'parent') return `parent:${userId || username || 'parent-user'}`
+  return `teacher:${userId || username || 'usr-teacher-01'}`
+}
+
 export interface UserState {
   role: UserRole | null
   name: string
@@ -11,6 +35,24 @@ export interface UserState {
   username?: string
   token?: string
   isLoggedIn: boolean
+  pendingGreeting: boolean
+
+  // Persistent per-account editable profile & display picture settings
+  profiles: Record<string, AccountProfileData>
+
+  // Teacher-certified 10-point student performance band certificates
+  bandCertificates: Record<
+    string,
+    {
+      studentId: string
+      aiSuggestedBand: number
+      teacherFinalBand: number
+      bandTierLabel: string
+      educatorRemarks: string
+      verifiedByTeacher: string
+      certifiedAt: string
+    }
+  >
 
   // Level progression: which levels the kid has unlocked
   // Level 1 is always unlocked. Must complete a level to unlock next.
@@ -24,7 +66,24 @@ export interface UserState {
 
   // Actions
   login: (role: UserRole, name: string) => void
-  setAuthSession: (user: { id: string; username: string; display_name: string; role: string; student_id?: string }, token: string) => void
+  setAuthSession: (
+    user: { id: string; username: string; display_name: string; role: string; student_id?: string; avatar?: string },
+    token: string
+  ) => void
+  dismissGreeting: () => void
+  triggerGreeting: () => void
+  updateAccountProfile: (accountKey: string, patch: Partial<AccountProfileData>) => void
+  saveBandCertificate: (
+    studentId: string,
+    cert: {
+      aiSuggestedBand: number
+      teacherFinalBand: number
+      bandTierLabel: string
+      educatorRemarks: string
+      verifiedByTeacher: string
+      certifiedAt: string
+    }
+  ) => void
   logout: () => void
   completeLevel: (level: number) => void
   recordSession: (gameId: string, durationMinutes: number) => void
@@ -40,6 +99,9 @@ export const useAuthStore = create<UserState>()(
       username: undefined,
       token: undefined,
       isLoggedIn: false,
+      pendingGreeting: false,
+      profiles: {},
+      bandCertificates: {},
       unlockedLevels: [1],
       completedLevels: [],
       sessionsPlayed: 0,
@@ -50,18 +112,63 @@ export const useAuthStore = create<UserState>()(
         role,
         name,
         isLoggedIn: true,
+        pendingGreeting: true,
       }),
 
       setAuthSession: (user, token) => {
         const mappedRole: UserRole = user.role === 'student' ? 'kid' : (user.role as UserRole)
+        const key = getAccountProfileKey(mappedRole, user.id, user.student_id, user.username)
+        const existingProfile = get().profiles[key]
+        const resolvedName = existingProfile?.displayName || user.display_name
+        const nextProfiles =
+          user.avatar && !existingProfile?.avatar
+            ? {
+                ...get().profiles,
+                [key]: { ...existingProfile, avatar: user.avatar },
+              }
+            : get().profiles
+
         set({
           role: mappedRole,
-          name: user.display_name,
+          name: resolvedName,
           userId: user.id,
           username: user.username,
           childId: user.student_id || 'STU-1001',
           token,
           isLoggedIn: true,
+          pendingGreeting: true,
+          profiles: nextProfiles,
+        })
+      },
+
+      dismissGreeting: () => set({ pendingGreeting: false }),
+
+      triggerGreeting: () => set({ pendingGreeting: true }),
+
+      updateAccountProfile: (accountKey, patch) => {
+        const state = get()
+        const prev = state.profiles[accountKey] || {}
+        const updated = { ...prev, ...patch }
+        const currentKey = getAccountProfileKey(state.role, state.userId, state.childId, state.username)
+        set({
+          profiles: {
+            ...state.profiles,
+            [accountKey]: updated,
+          },
+          ...(accountKey === currentKey && patch.displayName ? { name: patch.displayName } : {}),
+        })
+      },
+
+      saveBandCertificate: (studentId, cert) => {
+        const state = get()
+        set({
+          bandCertificates: {
+            ...state.bandCertificates,
+            [studentId]: {
+              studentId,
+              ...cert,
+            },
+          },
         })
       },
 
@@ -72,6 +179,7 @@ export const useAuthStore = create<UserState>()(
         username: undefined,
         token: undefined,
         isLoggedIn: false,
+        pendingGreeting: false,
       }),
 
       completeLevel: (level) => {
@@ -99,6 +207,10 @@ export const useAuthStore = create<UserState>()(
     }),
     {
       name: 'skillspark-auth',
+      partialize: (state) => {
+        const { pendingGreeting: _ignored, ...persisted } = state
+        return persisted
+      },
     }
   )
 )

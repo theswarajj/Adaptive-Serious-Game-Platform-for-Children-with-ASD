@@ -269,13 +269,16 @@ def render_quit_card_frame(
         border_thickness=2,
     )
 
-    # High-tech corner bracket accents
+    # High-tech corner bracket accents + shimmering stars
     bracket_len = int(24 * sf)
     b_col = accent_color
     cv2.line(canvas, (x1 + 14, y1 + 14), (x1 + 14 + bracket_len, y1 + 14), b_col, 2, cv2.LINE_AA)
     cv2.line(canvas, (x1 + 14, y1 + 14), (x1 + 14, y1 + 14 + bracket_len), b_col, 2, cv2.LINE_AA)
     cv2.line(canvas, (x2 - 14, y1 + 14), (x2 - 14 - bracket_len, y1 + 14), b_col, 2, cv2.LINE_AA)
     cv2.line(canvas, (x2 - 14, y1 + 14), (x2 - 14, y1 + 14 + bracket_len), b_col, 2, cv2.LINE_AA)
+    cv2.line(canvas, (x1 + 36, y1 + 3), (x2 - 36, y1 + 3), (255, 255, 255), 1, cv2.LINE_AA)
+    draw_star(canvas, x1 + int(32 * sf), y1 + int(34 * sf), int(8 * sf), int(3.5 * sf), (220, 120, 255), fill=True, rot_angle=elapsed * 0.9)
+    draw_star(canvas, x2 - int(32 * sf), y1 + int(34 * sf), int(8 * sf), int(3.5 * sf), (255, 220, 60), fill=True, rot_angle=-elapsed * 0.9)
 
     # ---------------------- Card Header ----------------------
     # A) Futuristic Chamfered Badge: "⚡ LEVEL 2 • MISSION COMPLETE"

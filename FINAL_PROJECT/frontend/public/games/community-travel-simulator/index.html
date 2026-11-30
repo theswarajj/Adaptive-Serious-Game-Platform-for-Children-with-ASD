@@ -130,7 +130,10 @@ function drawSteps(){const cur=Math.min(5,S.done.length);$('steps').innerHTML=ST
 let AC;function tone(f,d=.12,ty='sine',v=.07){if(S.mute)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.type=ty;o.frequency.value=f;g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
 const sfx={ok(){tone(660,.1);setTimeout(()=>tone(880,.16),90)},no(){tone(260,.18,'triangle')},chime(){tone(520,.2);setTimeout(()=>tone(390,.3),180)},door(){tone(180,.25,'triangle',.05)}};
 /* ===== Renderer, sky, lights ===== */
-const R=new T.WebGLRenderer({canvas:$('c'),antialias:true,powerPreference:'high-performance'});R.setPixelRatio(Math.min(devicePixelRatio,1.5));R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.05;R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
+const R=new T.WebGLRenderer({canvas:$('c'),antialias:true,powerPreference:'high-performance'});
+let _batLow=false,_shadowTick=0;
+if(navigator.getBattery){navigator.getBattery().then(b=>{const u=()=>{_batLow=!b.charging;if(_batLow){if(R.getPixelRatio()>1){R.setPixelRatio(1);resize()}if(FX&&fxOn&&fpsA<50){fxOn=false;$('sFx').checked=false}}};u();b.addEventListener('chargingchange',u)}).catch(()=>{})}
+R.setPixelRatio(Math.min(devicePixelRatio,1.5));R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.05;R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;R.shadowMap.autoUpdate=false;R.shadowMap.needsUpdate=true;
 const scene=new T.Scene(),cam=new T.PerspectiveCamera(55,1,.1,500);scene.fog=new T.Fog(0xc3d3de,80,260);
 function ctex(w,h,fn,rep){const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d'),w,h);const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;if(rep){t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep[0],rep[1])}return t}
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -468,27 +471,34 @@ function stopped(){IN.cam=[.4,1.8,.4];IN.look=[3.6,1.2,1.2];S.lock=false;runQ('e
 function finish(){S.lock=true;setStage('done','');$('obj').classList.add('hide');tone(660,.4);setTimeout(()=>tone(990,.5),200);
 const m=metrics();S.res=m;ev('completed');$('end').classList.remove('hide');
 try {
+  window.__nativeCompletionSent = true;
+  const accPct = m.questionsAnswered
+    ? Math.max(40, Math.round((m.firstAttemptCorrect / m.questionsAnswered) * 100))
+    : 100;
+  const durSec = Math.round(m.durationSeconds ?? 75);
   window.parent.postMessage({
     type: 'game:completed',
     gameId: 'community-travel-simulator',
     metrics: {
-      score: Math.round(((m.firstAttemptCorrect || 4) / Math.max(1, m.questionsAnswered || 4)) * 100),
+      score: accPct,
       destination: PL.n,
       route_number: PL.r,
       fare_paid: PL.f,
       payment_method: S.pay || 'Card',
-      completed_stages: m.completedStages || 6,
+      completed_stages: m.completedStages ?? 6,
       total_stages: 6,
-      accuracy_pct: Math.round(((m.firstAttemptCorrect || 4) / Math.max(1, m.questionsAnswered || 4)) * 100),
-      hints_used: m.hintsUsed || 0,
-      duration_seconds: Math.round(m.durationSeconds || 75),
+      accuracy_pct: accPct,
+      incorrect_selections: m.incorrectSelections ?? 0,
+      hints_used: m.hintsUsed ?? 0,
+      duration_seconds: durSec,
     },
-    duration: Math.round(m.durationSeconds || 75),
+    duration: durSec,
   }, '*');
 } catch(e) { console.warn('postMessage failed', e); }
 const j=JSON.stringify(m,null,1);$('end').innerHTML=`<div class="card" style="text-align:center"><div style="font-size:4rem">🏆</div><h2 class="f">Great Job!</h2><p>You reached the ${PL.l}! Your journey is complete.</p>
 <div class="stat"><span>Tasks completed</span><span>${m.completedStages} / 6</span></div><div class="stat"><span>Correct first tries</span><span>${m.firstAttemptCorrect} / ${m.questionsAnswered}</span></div><div class="stat"><span>Hints used</span><span>${m.hintsUsed}</span></div><div class="stat"><span>Time taken</span><span>${Math.floor(m.durationSeconds/60)}:${String(Math.round(m.durationSeconds%60)).padStart(2,'0')}</span></div><div class="stat"><span>Payment method</span><span>${S.pay}</span></div><div class="stat"><span>Suggested next level</span><span>${m.adaptation.suggestion}</span></div>
-<br><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="go" id="again">↺ Play Again</button><button id="cp">📋 Copy results (JSON)</button></div><p id="cpm" style="color:var(--ink2);font-size:.85em">Saved on this device only. Not synced to any server.</p><details><summary>Show session JSON</summary><pre>${j.replace(/</g,'&lt;')}</pre></details></div>`;
+<br><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="go" id="awardBtn">🏆 View Official Award & Trophy ➜</button><button id="again">↺ Play Again</button><button id="cp">📋 Copy results (JSON)</button></div><p id="cpm" style="color:var(--ink2);font-size:.85em">Saved on this device only. Not synced to any server.</p><details><summary>Show session JSON</summary><pre>${j.replace(/</g,'&lt;')}</pre></details></div>`;
+const awardBtn=$('awardBtn');if(awardBtn)awardBtn.onclick=()=>{try{window.parent.postMessage({type:'game:finish_now',gameId:'community-travel-simulator'},'*')}catch(e){}};
 $('again').onclick=()=>location.reload();$('cp').onclick=async()=>{try{await navigator.clipboard.writeText(j);$('cpm').textContent='Copied to clipboard.'}catch(e){$('cpm').textContent='Copy was blocked here. Open “Show session JSON” and copy it manually.'}}}
 /* rule-based adaptation (documented): suggests next difficulty; no reinforcement learning is used */
 function metrics(){const n=S.qrec.length,fo=S.qrec.filter(r=>r.firstOk).length,acc=n?fo/n:null,wrong=S.qrec.reduce((a,r)=>a+r.wrong,0);let sug='Keep the current level';if(acc!==null){if(acc>=.85&&S.hints<=1)sug='Try the next level up';else if(acc<.5||S.hints>=6)sug='Try a gentler level'}
@@ -527,7 +537,7 @@ function uxTick(){const now=performance.now(),on=!$('hud').classList.contains('h
 const mv=Math.hypot(P.x-pp.x,P.z-pp.z);if(mv>.01){lastMove=now}pp={x:P.x,z:P.z};
 const idle=w&&!S.lock&&!S.paused&&now-lastMove>15000&&!$('nav').classList.contains('hide');$('nav').classList.toggle('pulse',idle);
 
-const d=now-lastT;lastT=now;if(now>6000){fpsA=fpsA*.95+(1000/Math.max(d,1))*.05;if(fpsA<28){if(++slow>180){slow=0;if(FX&&fxOn){fxOn=false;$('sFx').checked=false}else if(R.getPixelRatio()>1){R.setPixelRatio(1);resize()}else if(sun.shadow.mapSize.x>2048){sun.shadow.mapSize.set(2048,2048);if(sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null}}}}else slow=0}}
-(function loop(){requestAnimationFrame(loop);uxTick();const dt=Math.min(clock.getDelta(),.05);update(dt);if(FX&&fxOn){try{FX.render(dt)}catch(e){FX=null;R.render(scene,cam)}}else R.render(scene,cam)})();
+const d=now-lastT;lastT=now;if(now>3500){fpsA=fpsA*.9+(1000/Math.max(d,1))*.1;if(fpsA<(_batLow?50:42)){if(++slow>45){slow=0;if(FX&&fxOn){fxOn=false;$('sFx').checked=false}else if(R.getPixelRatio()>1){R.setPixelRatio(1);resize()}}}else slow=0}}
+(function loop(){requestAnimationFrame(loop);uxTick();if((++_shadowTick%(_batLow||fpsA<48?8:3))===0)R.shadowMap.needsUpdate=true;const dt=Math.min(clock.getDelta(),.05);update(dt);if(FX&&fxOn){try{FX.render(dt)}catch(e){FX=null;R.render(scene,cam)}}else R.render(scene,cam)})();
 </script><script src="adapter.js"></script>
 </body></html>

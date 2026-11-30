@@ -26,10 +26,12 @@ def play_success_sound():
 def play_calib_sound():
     if not winsound:
         return
-    try:
-        threading.Thread(target=winsound.Beep, args=(1000, 200), daemon=True).start()
-    except Exception:
-        pass
+    def sound():
+        try:
+            winsound.Beep(1000, 200)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 
 # Screen resolution for true fullscreen without stretching
@@ -392,13 +394,25 @@ def process_frame_for_fullscreen(frame):
 
 
 def main():
-    cap = cv2.VideoCapture(0)
+    try:
+        cv2.ocl.setUseOpenCL(False)
+        import ctypes, os
+        cv2.setNumThreads(min(6, max(2, (os.cpu_count() or 4) // 2)))
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    if not cap or not cap.isOpened():
+        cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("Could not open webcam.")
         return
-        
+
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap.set(cv2.CAP_PROP_FPS, 60)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     face_mesh = mp_face_mesh.FaceMesh(
         max_num_faces=1,
@@ -434,7 +448,9 @@ def main():
         last_frame = frame
         h, w = frame.shape[:2]
         
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        small = cv2.resize(frame, (480, 270), interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        rgb.flags.writeable = False
         results = face_mesh.process(rgb)
 
         if results.multi_face_landmarks:
@@ -497,7 +513,9 @@ def main():
         last_frame = frame
         h, w = frame.shape[:2]
 
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        small = cv2.resize(frame, (480, 270), interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        rgb.flags.writeable = False
         results = face_mesh.process(rgb)
 
         match_score_raw = 0.0

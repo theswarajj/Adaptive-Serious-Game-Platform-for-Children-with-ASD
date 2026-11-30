@@ -21,6 +21,14 @@ function getAudioContext(): AudioContext | null {
   return sharedAudioCtx
 }
 
+export function unlockAudioContext() {
+  try {
+    getAudioContext()
+  } catch {
+    // Ignore audio context restriction prior to user gesture
+  }
+}
+
 function scheduleTone(
   freq: number,
   duration: number,
@@ -282,4 +290,150 @@ export function playGameLaunchSound(level = 1) {
   scheduleTone(root, 0.12, 0.0, 'triangle', 0.13)
   scheduleTone(root * 1.25, 0.13, 0.065, 'triangle', 0.15)
   scheduleTone(root * 1.5, 0.24, 0.13, 'sine', 0.16)
+}
+
+export function playDogBark() {
+  // Ultra-cute, soft cartoon puppy "yip-arf!" tuned gently for sensory-sensitive kids
+  try {
+    const ctx = getAudioContext()
+    if (!ctx) return
+    const { calmMode, soundEnabled } = useSensoryStore.getState()
+    if (!soundEnabled) return
+    const now = ctx.currentTime
+
+    const puppyYip = (offset: number, baseHz: number, peakHz: number, tailHz: number, duration: number) => {
+      const osc = ctx.createOscillator()
+      const warmth = ctx.createOscillator()
+      const gain = ctx.createGain()
+
+      osc.type = 'sine'
+      osc.frequency.setValueAtTime(baseHz, now + offset)
+      osc.frequency.exponentialRampToValueAtTime(peakHz, now + offset + duration * 0.32)
+      osc.frequency.exponentialRampToValueAtTime(tailHz, now + offset + duration)
+
+      warmth.type = 'triangle'
+      warmth.frequency.setValueAtTime(baseHz * 1.48, now + offset)
+      warmth.frequency.exponentialRampToValueAtTime(peakHz * 1.35, now + offset + duration * 0.32)
+      warmth.frequency.exponentialRampToValueAtTime(tailHz * 1.25, now + offset + duration)
+
+      const warmGain = ctx.createGain()
+      warmGain.gain.setValueAtTime(0.24, now + offset)
+
+      gain.gain.setValueAtTime(0.001, now + offset)
+      gain.gain.linearRampToValueAtTime(calmMode ? 0.065 : 0.115, now + offset + 0.016)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + duration)
+
+      osc.connect(gain)
+      warmth.connect(warmGain)
+      warmGain.connect(gain)
+      gain.connect(ctx.destination)
+
+      osc.start(now + offset)
+      warmth.start(now + offset)
+      osc.stop(now + offset + duration + 0.015)
+      warmth.stop(now + offset + duration + 0.015)
+    }
+
+    puppyYip(0, 410, 560, 320, 0.095)
+    puppyYip(0.115, 470, 650, 360, 0.115)
+  } catch {
+    // Ignore audio context restriction
+  }
+}
+
+export function playBirdTweet() {
+  // Musical cheerful bluebird trill
+  scheduleTone(1396.91, 0.06, 0.0, 'sine', 0.09)
+  scheduleTone(1760.0, 0.08, 0.065, 'sine', 0.1)
+  scheduleTone(1567.98, 0.06, 0.15, 'sine', 0.08)
+  scheduleTone(2093.0, 0.11, 0.22, 'sine', 0.09)
+}
+
+export function playTreeClimbStep() {
+  // Warm hollow wood-bark climbing paw taps
+  scheduleTone(261.63, 0.055, 0.0, 'triangle', 0.08)
+  scheduleTone(329.63, 0.055, 0.09, 'triangle', 0.08)
+  scheduleTone(392.0, 0.06, 0.18, 'triangle', 0.09)
+}
+
+export function playSoftBoing() {
+  try {
+    const ctx = getAudioContext()
+    if (!ctx) return
+    const { calmMode } = useSensoryStore.getState()
+    const now = ctx.currentTime
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(240, now)
+    osc.frequency.exponentialRampToValueAtTime(560, now + 0.14)
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.24)
+
+    gain.gain.setValueAtTime(0.001, now)
+    gain.gain.linearRampToValueAtTime(calmMode ? 0.08 : 0.14, now + 0.02)
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26)
+
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start(now)
+    osc.stop(now + 0.27)
+  } catch {
+    // Ignore audio context restriction
+  }
+}
+
+export function playWindChime() {
+  const freqs = [1046.5, 1318.51, 1567.98, 1975.53]
+  freqs.forEach((f, idx) => {
+    scheduleTone(f, 0.26, idx * 0.075, 'sine', 0.07)
+  })
+}
+
+export function playSquirrelCuteSqueak() {
+  // Playful, gentle cartoon squirrel "pip-chirp-squeak!" safe for sensory-sensitive ears
+  try {
+    const ctx = getAudioContext()
+    if (!ctx) return
+    const { calmMode, soundEnabled } = useSensoryStore.getState()
+    if (!soundEnabled) return
+    const now = ctx.currentTime
+
+    const squeakPip = (offset: number, startHz: number, peakHz: number, endHz: number, dur: number) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+
+      osc.type = 'sine'
+      osc.frequency.setValueAtTime(startHz, now + offset)
+      osc.frequency.exponentialRampToValueAtTime(peakHz, now + offset + dur * 0.45)
+      osc.frequency.exponentialRampToValueAtTime(endHz, now + offset + dur)
+
+      gain.gain.setValueAtTime(0.001, now + offset)
+      gain.gain.linearRampToValueAtTime(calmMode ? 0.055 : 0.095, now + offset + 0.012)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur)
+
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(now + offset)
+      osc.stop(now + offset + dur + 0.012)
+    }
+
+    squeakPip(0, 820, 1280, 960, 0.068)
+    squeakPip(0.078, 940, 1460, 1120, 0.072)
+    squeakPip(0.165, 1080, 1520, 1240, 0.08)
+  } catch {
+    // Ignore audio context restriction
+  }
+}
+
+export function playBreathingCue(phase: 'inhale' | 'hold' | 'exhale') {
+  // Whisper-soft warm harmonic tones to guide sensory-safe breathing rhythm
+  if (phase === 'inhale') {
+    scheduleTone(261.63, 0.45, 0.0, 'sine', 0.055) // C4
+    scheduleTone(329.63, 0.5, 0.18, 'sine', 0.05) // E4
+  } else if (phase === 'hold') {
+    scheduleTone(392.0, 0.42, 0.0, 'sine', 0.045) // G4
+  } else {
+    scheduleTone(329.63, 0.42, 0.0, 'sine', 0.05) // E4
+    scheduleTone(261.63, 0.55, 0.2, 'sine', 0.045) // C4
+  }
 }

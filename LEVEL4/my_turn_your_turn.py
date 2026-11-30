@@ -4,17 +4,34 @@ import mediapipe as mp
 import random
 import time
 import math
-import winsound
+try:
+    import winsound
+except Exception:
+    winsound = None
 import threading
 
+
 def play_success_sound():
+    if not winsound:
+        return
     def sound():
-        winsound.Beep(800, 150)
-        winsound.Beep(1000, 300)
+        try:
+            winsound.Beep(800, 150)
+            winsound.Beep(1000, 300)
+        except Exception:
+            pass
     threading.Thread(target=sound, daemon=True).start()
 
+
 def play_beep(freq, duration):
-    threading.Thread(target=winsound.Beep, args=(freq, duration), daemon=True).start()
+    if not winsound:
+        return
+    def sound():
+        try:
+            winsound.Beep(freq, duration)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 mp_pose = mp.solutions.pose
 mp_drawing = mp.solutions.drawing_utils
@@ -335,10 +352,24 @@ class SessionMetrics:
 # ==================== Main ====================
 
 def main():
-    cap = cv2.VideoCapture(0)
+    try:
+        cv2.ocl.setUseOpenCL(False)
+        import ctypes, os
+        cv2.setNumThreads(min(6, max(2, (os.cpu_count() or 4) // 2)))
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    if not cap or not cap.isOpened():
+        cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("Could not open webcam.")
         return
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap.set(cv2.CAP_PROP_FPS, 60)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     pose = mp_pose.Pose(
         model_complexity=1,
@@ -372,7 +403,9 @@ def main():
         canvas = cv2.resize(frame, (CANVAS_W, CANVAS_H))
         last_canvas = canvas
 
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        small = cv2.resize(frame, (448, 252), interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        rgb.flags.writeable = False
         results = pose.process(rgb)
 
         hand_up = False

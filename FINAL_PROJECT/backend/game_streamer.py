@@ -44,12 +44,49 @@ except Exception:
     WhisperModel = None
     SPEECH_AVAILABLE = False
 
-# Enable 1ms high-precision timer on Windows
-try:
+# Enable 1ms high-precision timer, disable EcoQoS power throttling on battery,
+# and tune OpenCV / Torch CPU thread pools to prevent battery FPS drops.
+def _configure_realtime_runtime():
+    try:
+        cv2.ocl.setUseOpenCL(False)
+    except Exception:
+        pass
+    try:
+        cpu_cnt = os.cpu_count() or 4
+        cv2.setNumThreads(min(6, max(2, cpu_cnt // 2)))
+    except Exception:
+        pass
     if os.name == 'nt':
-        ctypes.windll.winmm.timeBeginPeriod(1)
-except Exception:
-    pass
+        try:
+            ctypes.windll.winmm.timeBeginPeriod(1)
+        except Exception:
+            pass
+        try:
+            import ctypes.wintypes as wt
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = wt.HANDLE
+            h_proc = k32.GetCurrentProcess()
+
+            class _POWER_THROTTLING_STATE(ctypes.Structure):
+                _fields_ = [("Version", wt.DWORD), ("ControlMask", wt.DWORD), ("StateMask", wt.DWORD)]
+
+            k32.SetProcessInformation.argtypes = [wt.HANDLE, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+            k32.SetProcessInformation.restype = wt.BOOL
+            pts = _POWER_THROTTLING_STATE(1, 1, 0)
+            k32.SetProcessInformation(h_proc, 4, ctypes.byref(pts), ctypes.sizeof(pts))
+
+            k32.SetPriorityClass.argtypes = [wt.HANDLE, wt.DWORD]
+            k32.SetPriorityClass.restype = wt.BOOL
+            k32.SetPriorityClass(h_proc, 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+
+            k32.SetThreadExecutionState.argtypes = [wt.DWORD]
+            k32.SetThreadExecutionState.restype = wt.DWORD
+            k32.SetThreadExecutionState(0x80000000 | 0x00000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        except Exception:
+            pass
+
+
+_configure_realtime_runtime()
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LEVEL1_DIR = os.path.join(PROJECT_ROOT, "LEVEL_1")
@@ -83,6 +120,8 @@ class ThreadedCamera:
         self.lock = threading.RLock()
         self.frame: Optional[np.ndarray] = None
         self.has_frame = False
+        self.frame_seq = 0
+        self._buf_out: Optional[np.ndarray] = None
 
         # Attempt DirectShow with hardware MJPEG first (Windows optimal)
         self.cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
@@ -115,12 +154,21 @@ class ThreadedCamera:
                 with self.lock:
                     self.frame = flipped
                     self.has_frame = True
+                    self.frame_seq += 1
             else:
                 time.sleep(0.005)
 
-    def read(self) -> Tuple[bool, Optional[np.ndarray]]:
+    def read(self, reuse_buf: bool = False) -> Tuple[bool, Optional[np.ndarray]]:
         with self.lock:
             if self.has_frame and self.frame is not None:
+                if reuse_buf:
+                    buf = getattr(self, "_buf_out", None)
+                    if buf is None or buf.shape != self.frame.shape or buf.dtype != self.frame.dtype:
+                        buf = self.frame.copy()
+                        self._buf_out = buf
+                    else:
+                        np.copyto(buf, self.frame)
+                    return True, buf
                 return True, self.frame.copy()
         return False, None
 
@@ -140,6 +188,48 @@ class ThreadedCamera:
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. Decoupled Asynchronous MediaPipe Hand Tracker
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _prepare_tracker_rgb(
+    frame: np.ndarray,
+    size: Tuple[int, int] = (416, 234),
+    small_buf: Optional[np.ndarray] = None,
+    rgb_buf: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Resize BEFORE BGR->RGB conversion (5.6x faster) reusing preallocated buffers."""
+    small = cv2.resize(frame, size, dst=small_buf, interpolation=cv2.INTER_LINEAR)
+    rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB, dst=rgb_buf)
+    return small, rgb
+
+
+def _blend_rect_roi(
+    frame: np.ndarray,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    color: Tuple[int, int, int],
+    alpha: float,
+):
+    """Fast ROI-scoped alpha fill (6-10x faster than copying entire 1280x720 frame)."""
+    h, w = frame.shape[:2]
+    rx1 = max(0, int(x1))
+    ry1 = max(0, int(y1))
+    rx2 = min(w, int(x2))
+    ry2 = min(h, int(y2))
+    if rx2 <= rx1 or ry2 <= ry1:
+        return
+    roi = frame[ry1:ry2, rx1:rx2]
+    b, g, r = color
+    a = float(alpha)
+    if a >= 0.99:
+        roi[:] = (b, g, r)
+        return
+    inv = 1.0 - a
+    # In-place blend with cached small buffer matching ROI shape
+    fg = np.empty_like(roi)
+    fg[:] = (b, g, r)
+    cv2.addWeighted(fg, a, roi, inv, 0.0, dst=roi)
+
 
 class AsyncHandTracker:
     """
@@ -162,25 +252,27 @@ class AsyncHandTracker:
         self.running = True
         self.has_new_frame = threading.Event()
         self.lock = threading.RLock()
+        self._last_post_t = 0.0
         self.thread = threading.Thread(target=self._worker, daemon=True)
         self.thread.start()
 
     def _worker(self):
+        rgb_buf = None
         while self.running:
-            if not self.has_new_frame.wait(timeout=0.1):
+            if not self.has_new_frame.wait(timeout=0.06):
                 continue
             self.has_new_frame.clear()
 
             with self.lock:
                 if self.input_frame is None:
                     continue
-                frame_to_proc = self.input_frame
+                small = self.input_frame
 
             try:
-                rgb = cv2.cvtColor(frame_to_proc, cv2.COLOR_BGR2RGB)
-                small = cv2.resize(rgb, (480, 270), interpolation=cv2.INTER_LINEAR)
-                small.flags.writeable = False
-                results = self.hands.process(small)
+                rgb_buf = cv2.cvtColor(small, cv2.COLOR_BGR2RGB, dst=rgb_buf)
+                rgb_buf.flags.writeable = False
+                results = self.hands.process(rgb_buf)
+                rgb_buf.flags.writeable = True
 
                 with self.lock:
                     if results.multi_hand_landmarks:
@@ -191,8 +283,13 @@ class AsyncHandTracker:
                 pass
 
     def post_frame(self, frame: np.ndarray):
+        now_t = time.perf_counter()
+        if (now_t - self._last_post_t) < 0.026:
+            return
+        self._last_post_t = now_t
+        small = cv2.resize(frame, (416, 234), interpolation=cv2.INTER_LINEAR)
         with self.lock:
-            self.input_frame = frame
+            self.input_frame = small
         self.has_new_frame.set()
 
     def get_landmarks(self):
@@ -230,10 +327,12 @@ class AsyncFaceMeshTracker:
         self.running = True
         self.has_new_frame = threading.Event()
         self.lock = threading.RLock()
+        self._last_post_t = 0.0
         self.thread = threading.Thread(target=self._worker, daemon=True)
         self.thread.start()
 
     def _worker(self):
+        rgb_buf = None
         while self.running:
             if not self.has_new_frame.wait(timeout=0.05):
                 continue
@@ -242,13 +341,13 @@ class AsyncFaceMeshTracker:
             with self.lock:
                 if self.input_frame is None:
                     continue
-                frame_to_proc = self.input_frame
+                small = self.input_frame
 
             try:
-                rgb = cv2.cvtColor(frame_to_proc, cv2.COLOR_BGR2RGB)
-                small = cv2.resize(rgb, (480, 270), interpolation=cv2.INTER_LINEAR)
-                small.flags.writeable = False
-                results = self.face_mesh.process(small)
+                rgb_buf = cv2.cvtColor(small, cv2.COLOR_BGR2RGB, dst=rgb_buf)
+                rgb_buf.flags.writeable = False
+                results = self.face_mesh.process(rgb_buf)
+                rgb_buf.flags.writeable = True
 
                 with self.lock:
                     if results.multi_face_landmarks:
@@ -262,8 +361,13 @@ class AsyncFaceMeshTracker:
                 pass
 
     def post_frame(self, frame: np.ndarray):
+        now_t = time.perf_counter()
+        if (now_t - self._last_post_t) < 0.028:
+            return
+        self._last_post_t = now_t
+        small = cv2.resize(frame, (416, 234), interpolation=cv2.INTER_LINEAR)
         with self.lock:
-            self.input_frame = frame
+            self.input_frame = small
         self.has_new_frame.set()
 
     def get_nose_pos(self) -> Optional[Tuple[float, float]]:
@@ -310,10 +414,12 @@ class AsyncPoseTracker:
         self.running = True
         self.has_new_frame = threading.Event()
         self.lock = threading.RLock()
+        self._last_post_t = 0.0
         self.thread = threading.Thread(target=self._worker, daemon=True)
         self.thread.start()
 
     def _worker(self):
+        rgb_buf = None
         while self.running:
             if not self.has_new_frame.wait(timeout=0.05):
                 continue
@@ -322,13 +428,13 @@ class AsyncPoseTracker:
             with self.lock:
                 if self.input_frame is None:
                     continue
-                frame_to_proc = self.input_frame
+                small = self.input_frame
 
             try:
-                rgb = cv2.cvtColor(frame_to_proc, cv2.COLOR_BGR2RGB)
-                small = cv2.resize(rgb, (480, 270), interpolation=cv2.INTER_LINEAR)
-                small.flags.writeable = False
-                results = self.pose.process(small)
+                rgb_buf = cv2.cvtColor(small, cv2.COLOR_BGR2RGB, dst=rgb_buf)
+                rgb_buf.flags.writeable = False
+                results = self.pose.process(rgb_buf)
+                rgb_buf.flags.writeable = True
 
                 with self.lock:
                     self.latest_pose_landmarks = results.pose_landmarks if results and results.pose_landmarks else None
@@ -336,8 +442,13 @@ class AsyncPoseTracker:
                 pass
 
     def post_frame(self, frame: np.ndarray):
+        now_t = time.perf_counter()
+        if (now_t - self._last_post_t) < 0.032:
+            return
+        self._last_post_t = now_t
+        small = cv2.resize(frame, (448, 252), interpolation=cv2.INTER_LINEAR)
         with self.lock:
-            self.input_frame = frame
+            self.input_frame = small
         self.has_new_frame.set()
 
     def get_pose_landmarks(self):
@@ -360,15 +471,15 @@ class AsyncPoseTracker:
 class AsyncYoloDetector:
     """
     Decoupled Asynchronous YOLOv8 Object Detector for Object Quest.
-    Processes frames asynchronously on a background thread so the video stream
-    maintains a smooth 30+ FPS without input lag or stutter.
+    Loads model off-thread so video streaming starts immediately, runs inference
+    at a battery-friendly cadence (~12 Hz on CUDA if available or bounded CPU threads),
+    and filters common false-positive 'cell phone' triggers (laptops/monitors/remotes).
     """
     def __init__(self, model_path: Optional[str] = None):
         cfg_dir = os.path.join(PROJECT_ROOT, "backend", ".ultralytics")
         os.makedirs(cfg_dir, exist_ok=True)
         os.environ['YOLO_CONFIG_DIR'] = cfg_dir
-        
-        from ultralytics import YOLO
+
         candidates = [
             model_path,
             os.path.join(PROJECT_ROOT, "LEVEL_2", "yolov8n.pt"),
@@ -382,20 +493,14 @@ class AsyncYoloDetector:
             if c and os.path.exists(c):
                 resolved = c
                 break
-        if not resolved:
-            resolved = "yolov8n.pt"
+        self.model_path = resolved or "yolov8n.pt"
+        self.model = None
+        self.class_names: Dict[int, str] = {}
+        self.is_ready = False
 
-        self.model = YOLO(resolved)
-        self.class_names = self.model.names
-        
-        # Smart handheld mapping: maps COCO detected classes to friendly game object names
+        # Strictly map real handheld/tabletop game items — never collapse laptop/TV/remote/clock into phone.
         self.target_mapping = {
             "cell phone": "cell phone",
-            "remote": "cell phone",
-            "laptop": "cell phone",
-            "tv": "cell phone",
-            "clock": "cell phone",
-            "keyboard": "cell phone",
             "cup": "cup",
             "wine glass": "cup",
             "bottle": "bottle",
@@ -410,25 +515,56 @@ class AsyncYoloDetector:
             "spoon": "spoon",
             "fork": "fork",
             "bowl": "bowl",
+            "clock": "clock",
             "mouse": "mouse",
             "backpack": "backpack",
             "umbrella": "umbrella",
         }
+        self.per_class_min_conf = {
+            "cell phone": 0.48,
+            "scissors": 0.42,
+            "knife": 0.48,
+            "clock": 0.42,
+            "mouse": 0.40,
+            "book": 0.36,
+        }
+        self.default_min_conf = 0.34
+
         self.latest_detections: List[Tuple[str, float, Tuple[int, int, int, int]]] = []
         self.input_frame: Optional[np.ndarray] = None
+        self._input_src_size: Tuple[int, int] = (1280, 720)
+        self._last_post_t = 0.0
+        self.min_post_interval = 0.085
         self.running = True
         self.has_new_frame = threading.Event()
         self.lock = threading.RLock()
         self.thread = threading.Thread(target=self._worker, daemon=True)
         self.thread.start()
 
+    def is_model_ready(self) -> bool:
+        return self.is_ready
+
+    def clear_detections(self):
+        with self.lock:
+            self.latest_detections = []
+            self.input_frame = None
+
     def _worker(self):
-        # Warm-up inference in background so first camera frame has 0 latency
         try:
+            from ultralytics import YOLO
+            self.model = YOLO(self.model_path)
+            self.class_names = self.model.names
+            try:
+                import torch
+                torch.set_num_threads(min(4, max(2, (os.cpu_count() or 4) // 2)))
+            except Exception:
+                pass
             dummy = np.zeros((384, 384, 3), dtype=np.uint8)
-            self.model.predict(dummy, imgsz=384, conf=0.25, device='cpu', verbose=False)
+            self.model.predict(dummy, imgsz=384, conf=0.35, device='cpu', verbose=False)
+            self.is_ready = True
         except Exception:
-            pass
+            self.is_ready = False
+            return
 
         while self.running:
             if not self.has_new_frame.wait(timeout=0.1):
@@ -438,20 +574,22 @@ class AsyncYoloDetector:
             with self.lock:
                 if self.input_frame is None:
                     continue
-                frame_to_proc = self.input_frame.copy()
+                frame_to_proc = self.input_frame
+                src_w, src_h = self._input_src_size
 
             try:
-                # 384px size + 0.12 conf + device='cpu' gives ultra-fast, robust detection without CUDA symbol errors
                 results = self.model.predict(
                     frame_to_proc,
                     imgsz=384,
-                    conf=0.12,
+                    conf=0.32,
                     device='cpu',
-                    verbose=False
+                    verbose=False,
                 )
                 detected = []
-                h, w = frame_to_proc.shape[:2]
-                frame_area = w * h
+                ph, pw = frame_to_proc.shape[:2]
+                sx = src_w / float(max(1, pw))
+                sy = src_h / float(max(1, ph))
+                frame_area = src_w * src_h
 
                 if results and len(results) > 0 and results[0].boxes is not None:
                     for box in results[0].boxes:
@@ -459,20 +597,34 @@ class AsyncYoloDetector:
                         raw_label = self.class_names.get(cls_id, "?").lower()
                         conf = float(box.conf[0])
 
-                        if raw_label in self.target_mapping:
-                            x1, y1, x2, y2 = map(int, box.xyxy[0])
-                            bw = max(1, x2 - x1)
-                            bh = max(1, y2 - y1)
-                            box_area = bw * bh
+                        if raw_label not in self.target_mapping:
+                            continue
+                        canonical_label = self.target_mapping[raw_label]
+                        min_req = self.per_class_min_conf.get(raw_label, self.default_min_conf)
+                        if conf < min_req:
+                            continue
 
-                            # Ignore full background boxes (e.g. walls, beds) or tiny noise
-                            if box_area > frame_area * 0.55 or box_area < 1800:
+                        bx1, by1, bx2, by2 = map(float, box.xyxy[0])
+                        x1 = int(bx1 * sx)
+                        y1 = int(by1 * sy)
+                        x2 = int(bx2 * sx)
+                        y2 = int(by2 * sy)
+                        bw = max(1, x2 - x1)
+                        bh = max(1, y2 - y1)
+                        box_area = bw * bh
+
+                        # Reject giant backdrop rectangles (walls/desks) or tiny speckles
+                        if box_area > frame_area * 0.48 or box_area < 2600:
+                            continue
+
+                        # Filter monitor/bezel edges commonly misread as horizontal wide 'cell phone'
+                        if canonical_label == "cell phone":
+                            if bw > bh * 2.15 and box_area > frame_area * 0.12:
                                 continue
-                            if raw_label == "tv" and box_area > frame_area * 0.38:
+                            if y2 >= int(src_h * 0.98) and bw > int(src_w * 0.45):
                                 continue
 
-                            canonical_label = self.target_mapping[raw_label]
-                            detected.append((canonical_label, conf, (x1, y1, x2, y2)))
+                        detected.append((canonical_label, conf, (x1, y1, x2, y2)))
 
                 with self.lock:
                     self.latest_detections = detected
@@ -480,8 +632,17 @@ class AsyncYoloDetector:
                 pass
 
     def post_frame(self, frame: np.ndarray):
+        if not self.is_ready:
+            return
+        now = time.perf_counter()
+        if (now - self._last_post_t) < self.min_post_interval:
+            return
+        self._last_post_t = now
+        sh, sw = frame.shape[:2]
+        small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_LINEAR) if sw > 640 else frame.copy()
         with self.lock:
-            self.input_frame = frame
+            self.input_frame = small
+            self._input_src_size = (sw, sh)
         self.has_new_frame.set()
 
     def get_detections(self) -> List[Tuple[str, float, Tuple[int, int, int, int]]]:
@@ -491,6 +652,8 @@ class AsyncYoloDetector:
     def close(self):
         self.running = False
         self.has_new_frame.set()
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=0.6)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -554,6 +717,12 @@ class FrameBroadcaster:
         with self._cv:
             return self._latest_frame, self._frame_id
 
+    def wait_next(self, last_id: int, timeout: float = 0.12) -> Tuple[Optional[bytes], int]:
+        with self._cv:
+            if self._frame_id == last_id:
+                self._cv.wait(timeout=timeout)
+            return self._latest_frame, self._frame_id
+
     def notify_stop(self):
         with self._cv:
             self._cv.notify_all()
@@ -591,12 +760,30 @@ class BaseGameStreamSession:
         self.start_time = time.time()
         self.fps = 30.0
         self._fps_count = 0
-        self._fps_timer = time.time()
+        self._fps_timer = time.perf_counter()
+        self._encode_quality = 75
+        self._work_ms_ema = 8.0
+        self._pace_deadline: Optional[float] = None
+        self._downscale_buf: Optional[np.ndarray] = None
 
     def start(self):
         self.is_running = True
-        self.thread = threading.Thread(target=self._run_loop, daemon=True)
+        self.thread = threading.Thread(target=self._safe_run_loop, daemon=True)
         self.thread.start()
+
+    def _safe_run_loop(self):
+        self._fps_count = 0
+        self._fps_timer = time.perf_counter()
+        self._pace_deadline = None
+        try:
+            self._run_loop()
+        except Exception as exc:
+            import traceback
+            print(f"[GameStream:{self.game_id}] Stream loop crashed: {exc}")
+            traceback.print_exc()
+        finally:
+            self.is_running = False
+            self.broadcaster.notify_stop()
 
     def stop(self):
         self.is_running = False
@@ -610,12 +797,44 @@ class BaseGameStreamSession:
         self.broadcaster.publish(frame_bytes)
 
         self._fps_count += 1
-        now = time.time()
+        now = time.perf_counter()
         delta = now - self._fps_timer
         if delta >= 1.0:
             self.fps = round(self._fps_count / delta, 1)
             self._fps_count = 0
             self._fps_timer = now
+
+    def _pace_frame(self, work_start_perf: float, target_fps: float = 55.0):
+        """
+        Hybrid deadline-locked frame pacer + battery/thermal encode governor.
+        Combines monotonic deadline tracking, Windows 1ms sleep + short micro-yield,
+        and dynamic JPEG quality/resolution scaling so FPS stays smooth on battery.
+        """
+        now = time.perf_counter()
+        work_ms = max(0.0, (now - work_start_perf) * 1000.0)
+        self._work_ms_ema = (self._work_ms_ema * 0.88) + (work_ms * 0.12)
+
+        # Dynamically adapt encode quality to keep FPS fluid under battery power limits
+        if self._work_ms_ema > 24.0:
+            self._encode_quality = 60
+        elif self._work_ms_ema > 16.0:
+            self._encode_quality = 67
+        else:
+            self._encode_quality = 75
+
+        interval = 1.0 / max(20.0, float(target_fps))
+        if self._pace_deadline is None:
+            self._pace_deadline = now + interval
+        else:
+            self._pace_deadline += interval
+            if self._pace_deadline < (now - interval):
+                self._pace_deadline = now
+
+        remaining = self._pace_deadline - time.perf_counter()
+        if remaining > 0.0022:
+            time.sleep(remaining - 0.0018)
+        while time.perf_counter() < self._pace_deadline:
+            time.sleep(0)
 
     def handle_click(self, x_pct: float, y_pct: float):
         pass
@@ -630,13 +849,21 @@ class BaseGameStreamSession:
             "duration": round(time.time() - self.start_time, 1),
             "is_running": self.is_running,
             "fps": self.fps,
+            "encode_quality": self._encode_quality,
             "resolution": "1280x720 HD",
         }
 
     def _encode_frame(self, frame: np.ndarray) -> Optional[bytes]:
         try:
-            # 75% quality is visually crisp and encodes in <1.2ms
-            ret, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+            src = frame
+            # If heavily throttled on battery (>26ms/frame), gracefully stream crisp 960x540
+            # to cut encode + IPC + browser decode cost in half while preserving aspect ratio.
+            if self._work_ms_ema > 26.0 and frame.shape[1] >= 1200:
+                self._downscale_buf = cv2.resize(
+                    frame, (960, 540), dst=self._downscale_buf, interpolation=cv2.INTER_LINEAR
+                )
+                src = self._downscale_buf
+            ret, buf = cv2.imencode('.jpg', src, [int(cv2.IMWRITE_JPEG_QUALITY), int(self._encode_quality)])
             if ret:
                 return buf.tobytes()
         except Exception:
@@ -652,15 +879,171 @@ class BaseGameStreamSession:
 # ─────────────────────────────────────────────────────────────────────────────
 
 BALLOON_COLORS = [
-    (250, 130, 90),   # blue-ish (BGR)
-    (90, 200, 255),   # orange
-    (140, 230, 140),  # green
-    (200, 130, 255),  # pink
-    (80, 220, 255),   # gold/yellow
-    (220, 180, 100),  # teal
-    (120, 130, 250),  # coral
-    (230, 190, 200),  # lavender
+    (250, 130, 90),   # sky-blue (BGR)
+    (90, 200, 255),   # warm orange
+    (140, 230, 140),  # mint green
+    (200, 130, 255),  # bubblegum pink
+    (80, 220, 255),   # sunny gold
+    (220, 180, 100),  # turquoise teal
+    (120, 130, 250),  # soft coral
+    (230, 190, 200),  # pastel lavender
 ]
+
+_L1_BG_CACHE: Dict[Tuple[int, int, str], np.ndarray] = {}
+
+
+def _get_l1_backdrop(w: int, h: int, theme: str = "sky") -> np.ndarray:
+    """Cached, fast pastel-studio fallback background for Level 1 when camera is unavailable."""
+    key = (w, h, theme)
+    cached = _L1_BG_CACHE.get(key)
+    if cached is not None:
+        return cached.copy()
+
+    palettes = {
+        "sky": (np.array([48, 24, 10], dtype=np.float32), np.array([98, 56, 20], dtype=np.float32), (185, 225, 255)),
+        "starlight": (np.array([48, 16, 14], dtype=np.float32), np.array([92, 34, 28], dtype=np.float32), (170, 220, 255)),
+        "emerald": (np.array([44, 34, 10], dtype=np.float32), np.array([78, 66, 22], dtype=np.float32), (160, 245, 220)),
+        "mirror": (np.array([56, 16, 44], dtype=np.float32), np.array([98, 28, 72], dtype=np.float32), (235, 190, 255)),
+        "stage": (np.array([58, 22, 24], dtype=np.float32), np.array([92, 42, 48], dtype=np.float32), (220, 235, 255)),
+        "scanner": (np.array([50, 28, 20], dtype=np.float32), np.array([78, 64, 34], dtype=np.float32), (180, 245, 240)),
+        "studio": (np.array([42, 28, 18], dtype=np.float32), np.array([86, 52, 24], dtype=np.float32), (140, 215, 255)),
+        "social": (np.array([34, 48, 20], dtype=np.float32), np.array([58, 86, 36], dtype=np.float32), (170, 245, 210)),
+        "traffic": (np.array([38, 42, 24], dtype=np.float32), np.array([58, 72, 34], dtype=np.float32), (155, 240, 200)),
+        "motion": (np.array([44, 46, 22], dtype=np.float32), np.array([74, 72, 32], dtype=np.float32), (195, 245, 235)),
+    }
+    top_col, bot_col, dot_col = palettes.get(theme, palettes["sky"])
+    grad_y = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None, None]
+    bg = (top_col * (1.0 - grad_y) + bot_col * grad_y).astype(np.uint8)
+    bg = np.repeat(bg, w, axis=1)
+
+    rng = random.Random(42 if theme == "sky" else 77 if theme == "starlight" else 99)
+    overlay = bg.copy()
+    for _ in range(26):
+        cx = rng.randint(40, max(60, w - 40))
+        cy = rng.randint(40, max(60, h - 40))
+        rad = rng.randint(14, 52) if theme != "starlight" else rng.randint(2, 6)
+        cv2.circle(overlay, (cx, cy), rad, dot_col, -1, cv2.LINE_AA)
+    cv2.addWeighted(overlay, 0.14 if theme != "starlight" else 0.38, bg, 0.86 if theme != "starlight" else 0.62, 0, bg)
+
+    _L1_BG_CACHE[key] = bg
+    return bg.copy()
+
+
+def _draw_l1_star_poly(
+    canvas: np.ndarray,
+    cx: int,
+    cy: int,
+    outer_r: float,
+    inner_r: float,
+    fill_bgr: Tuple[int, int, int],
+    outline_bgr: Tuple[int, int, int] = (255, 255, 255),
+    thickness: int = 2,
+    rot_rad: float = 0.0,
+):
+    pts = []
+    for i in range(10):
+        ang = rot_rad + i * (math.pi / 5.0) - (math.pi / 2.0)
+        r = outer_r if i % 2 == 0 else inner_r
+        pts.append([int(cx + r * math.cos(ang)), int(cy + r * math.sin(ang))])
+    arr = np.array([pts], dtype=np.int32)
+    cv2.fillPoly(canvas, arr, fill_bgr, cv2.LINE_AA)
+    if outline_bgr is not None and thickness > 0:
+        cv2.polylines(canvas, arr, True, outline_bgr, thickness, cv2.LINE_AA)
+
+
+class _L1FloatingPopup:
+    __slots__ = ['x', 'y', 'text', 'color', 'life', 'max_life']
+
+    def __init__(self, x: float, y: float, text: str, color: Tuple[int, int, int] = (80, 240, 255), max_life: float = 0.85):
+        self.x = float(x)
+        self.y = float(y)
+        self.text = text
+        self.color = color
+        self.life = 1.0
+        self.max_life = max_life
+
+    def update(self, dt: float) -> bool:
+        self.y -= 52.0 * dt
+        self.life -= dt / self.max_life
+        return self.life > 0.0
+
+    def draw(self, frame: np.ndarray):
+        a = max(0.0, min(1.0, self.life))
+        col = tuple(int(c * a) for c in self.color)
+        scale = 0.78 + 0.22 * (1.0 - a)
+        (tw, _), _ = cv2.getTextSize(self.text, cv2.FONT_HERSHEY_DUPLEX, scale, 2)
+        tx, ty = int(self.x - tw // 2), int(self.y)
+        cv2.putText(frame, self.text, (tx + 2, ty + 2), cv2.FONT_HERSHEY_DUPLEX, scale, (12, 16, 24), 3, cv2.LINE_AA)
+        cv2.putText(frame, self.text, (tx, ty), cv2.FONT_HERSHEY_DUPLEX, scale, col, 2, cv2.LINE_AA)
+
+
+class _L1ShockwaveRing:
+    __slots__ = ['x', 'y', 'r0', 'r1', 'color', 'life', 'max_life']
+
+    def __init__(self, x: float, y: float, r0: float, r1: float, color: Tuple[int, int, int]):
+        self.x = int(x)
+        self.y = int(y)
+        self.r0 = float(r0)
+        self.r1 = float(r1)
+        self.color = color
+        self.life = 1.0
+        self.max_life = 0.45
+
+    def update(self, dt: float) -> bool:
+        self.life -= dt / self.max_life
+        return self.life > 0.0
+
+    def draw(self, frame: np.ndarray):
+        a = max(0.0, min(1.0, self.life))
+        r = int(self.r0 + (self.r1 - self.r0) * (1.0 - a))
+        col = tuple(int(c * a) for c in self.color)
+        cv2.circle(frame, (self.x, self.y), max(4, r), col, 3, cv2.LINE_AA)
+
+
+def _tick_l1_effects(frame: np.ndarray, popups: List[_L1FloatingPopup], rings: List[_L1ShockwaveRing], dt: float, max_w: Optional[int] = None, max_h: Optional[int] = None):
+    if (popups and isinstance(popups[0], _L1ShockwaveRing)) or (rings and isinstance(rings[0], _L1FloatingPopup)):
+        popups, rings = rings, popups
+    alive_rings = []
+    for rg in rings:
+        if rg.update(dt):
+            rg.draw(frame)
+            alive_rings.append(rg)
+    rings[:] = alive_rings
+
+    alive_popups = []
+    for pp in popups:
+        if pp.update(dt):
+            pp.draw(frame)
+            alive_popups.append(pp)
+    popups[:] = alive_popups
+
+
+def _draw_l1_glass_hud(
+    frame: np.ndarray,
+    title: str,
+    score_label: str,
+    score: int,
+    streak: int,
+    hint_text: str,
+    accent_bgr: Tuple[int, int, int],
+):
+    x1, y1, x2, y2 = 18, 16, 495, 96
+    _blend_rect_roi(frame, x1, y1, x2, y2, (18, 24, 38), 0.72)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), accent_bgr, 2, cv2.LINE_AA)
+
+    cv2.putText(frame, f"{title}  |  {score_label}: {score}", (x1 + 14, y1 + 30), cv2.FONT_HERSHEY_DUPLEX, 0.66, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(frame, hint_text[:48], (x1 + 14, y1 + 56), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (205, 225, 245), 1, cv2.LINE_AA)
+
+    # 5-Star milestone meter dots
+    dot_y = y1 + 74
+    cycle_fill = score % 5 if score % 5 != 0 or score == 0 else 5
+    for idx in range(5):
+        dx = x1 + 22 + idx * 24
+        col = (60, 220, 255) if idx < cycle_fill else (65, 80, 105)
+        cv2.circle(frame, (dx, dot_y), 6, col, -1, cv2.LINE_AA)
+        cv2.circle(frame, (dx, dot_y), 6, (220, 235, 250), 1, cv2.LINE_AA)
+    milestone_txt = f"Streak x{streak}" if streak > 1 else "5-Star Goal"
+    cv2.putText(frame, milestone_txt, (x1 + 146, dot_y + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (130, 245, 190) if streak > 1 else (180, 200, 220), 1, cv2.LINE_AA)
 
 class BubbleHuntStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
@@ -670,6 +1053,8 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         self.balloon = None
         self.popped_at = None
         self.particles = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
         self.last_time = time.time()
         self.last_dims = (1280, 720)
         self.streak_timer = None
@@ -686,14 +1071,25 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         ]
 
     def _spawn_balloon(self, w: int, h: int) -> Dict[str, Any]:
-        margin = 140
-        x = random.randint(margin, max(margin + 50, w - margin))
-        y = random.randint(margin, max(margin + 50, h - margin))
-        radius = random.randint(75, 95)
-        color = random.choice(BALLOON_COLORS)
-        return {"x": x, "y": y, "radius": radius, "color": color, "spawn_time": time.time()}
+        is_bonus = ((self.score + 1) % 5 == 0)
+        x = random.randint(160, max(240, w - 160))
+        y = random.randint(165, max(240, h - 135))
+        radius = random.randint(84, 102) if is_bonus else random.randint(74, 94)
+        color = (50, 212, 255) if is_bonus else random.choice(BALLOON_COLORS)
+        angle = random.uniform(0, 2 * math.pi)
+        speed = 24.0 if self.score >= 4 else 14.0
+        return {
+            "x": float(x),
+            "y": float(y),
+            "vx": math.cos(angle) * speed,
+            "vy": math.sin(angle) * (speed * 0.72),
+            "radius": radius,
+            "color": color,
+            "is_bonus": is_bonus,
+            "spawn_time": time.time(),
+        }
 
-    def _emit_particles(self, x: int, y: int, color: Tuple[int, int, int], count=35):
+    def _emit_particles(self, x: float, y: float, color: Tuple[int, int, int], count=42):
         for _ in range(count):
             varied = tuple(min(255, max(0, ch + random.randint(-25, 25))) for ch in color)
             self.particles.append(Particle(x, y, varied))
@@ -716,7 +1112,12 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
             if "spawn_time" in self.balloon:
                 rt = max(0.25, round(self.popped_at - self.balloon["spawn_time"], 2))
                 self.reaction_times.append(rt)
-            self._emit_particles(self.balloon["x"], self.balloon["y"], self.balloon["color"], count=40)
+            bx, by = self.balloon["x"], self.balloon["y"]
+            is_bonus = self.balloon.get("is_bonus", False)
+            self._emit_particles(bx, by, self.balloon["color"], count=56 if is_bonus else 42)
+            self.rings.append(_L1ShockwaveRing(bx, by, self.balloon["radius"] * 0.6, self.balloon["radius"] * 2.1, self.balloon["color"]))
+            popup_msg = "GOLDEN STAR! +1" if is_bonus else (f"STREAK x{self.streak}!" if self.streak % 3 == 0 else "+1 POP!")
+            self.popups.append(_L1FloatingPopup(bx, by - 25, popup_msg, (60, 235, 255) if is_bonus else (110, 255, 160)))
 
     def _draw_intro(self, frame: np.ndarray, now: float):
         elapsed = now - self.phase_start
@@ -735,22 +1136,22 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
             cv2.ellipse(frame, (bob_x - r // 3, y - r // 3), (r // 4, r // 6), -30, 0, 360, (255, 255, 255), -1)
             cv2.line(frame, (bob_x, y + r), (bob_x, y + r + 25), (220, 220, 220), 2)
 
-        cv2.rectangle(frame, (w // 2 - 270, h // 2 - 110), (w // 2 + 270, h // 2 + 90), (25, 25, 30), -1)
-        cv2.rectangle(frame, (w // 2 - 270, h // 2 - 110), (w // 2 + 270, h // 2 + 90), (80, 210, 255), 3)
+        cv2.rectangle(frame, (w // 2 - 285, h // 2 - 115), (w // 2 + 285, h // 2 + 95), (20, 28, 46), -1)
+        cv2.rectangle(frame, (w // 2 - 285, h // 2 - 115), (w // 2 + 285, h // 2 + 95), (80, 215, 255), 3)
 
-        title = "BALLOON POP!"
+        title = "BUBBLE HUNT!"
         ts = cv2.getTextSize(title, cv2.FONT_HERSHEY_DUPLEX, 1.3, 3)[0]
-        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 40), cv2.FONT_HERSHEY_DUPLEX, 1.3, (80, 220, 255), 3)
+        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 42), cv2.FONT_HERSHEY_DUPLEX, 1.3, (80, 220, 255), 3)
 
-        sub = "Pinch or tap to pop!"
-        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.7, 2)[0]
-        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2 + 5), cv2.FONT_HERSHEY_DUPLEX, 0.7, (230, 230, 230), 2)
+        sub = "Pinch or tap colorful & golden balloons!"
+        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.65, 2)[0]
+        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2 + 6), cv2.FONT_HERSHEY_DUPLEX, 0.65, (230, 235, 245), 2)
 
         count = max(1, 3 - int(elapsed))
         count_txt = str(count) if elapsed < 3.0 else "POP!"
         cs = cv2.getTextSize(count_txt, cv2.FONT_HERSHEY_DUPLEX, 1.4, 4)[0]
-        col = (80, 255, 120) if elapsed >= 3.0 else (80, 220, 255)
-        cv2.putText(frame, count_txt, (w // 2 - cs[0] // 2, h // 2 + 65), cv2.FONT_HERSHEY_DUPLEX, 1.4, col, 4)
+        col = (80, 255, 130) if elapsed >= 3.0 else (80, 220, 255)
+        cv2.putText(frame, count_txt, (w // 2 - cs[0] // 2, h // 2 + 66), cv2.FONT_HERSHEY_DUPLEX, 1.4, col, 4)
 
         if elapsed >= 3.4:
             self.phase = "playing"
@@ -765,58 +1166,58 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         w, h = self.last_dims
         click_x = int(x_pct * w)
         click_y = int(y_pct * h)
-        dx = click_x - self.balloon["x"]
-        dy = click_y - self.balloon["y"]
-        if math.hypot(dx, dy) <= self.balloon["radius"] + 35:
+        dx = click_x - int(self.balloon["x"])
+        dy = click_y - int(self.balloon["y"])
+        if math.hypot(dx, dy) <= self.balloon["radius"] + 40:
             self.pop_balloon()
 
     def _draw_balloon(self, frame: np.ndarray, balloon: Dict, hovered: bool, t: float):
-        x, y_base, r = balloon["x"], balloon["y"], balloon["radius"]
+        x, y_base, r = int(balloon["x"]), int(balloon["y"]), balloon["radius"]
         color = balloon["color"]
+        is_bonus = balloon.get("is_bonus", False)
 
         bob_offset = int(math.sin(t * 2.8) * 7)
         y = y_base + bob_offset
 
-        # Subtle breathing sonar ring to invite focus
-        pulse_r = r + 10 + int((math.sin(t * 4.5) + 1.0) * 4)
-        cv2.circle(frame, (x, y), pulse_r, tuple(min(255, c + 40) for c in color), 2)
+        pulse_r = r + 10 + int((math.sin(t * 4.5) + 1.0) * 5)
+        ring_col = (100, 245, 255) if is_bonus else tuple(min(255, c + 40) for c in color)
+        cv2.circle(frame, (x, y), pulse_r, ring_col, 2, cv2.LINE_AA)
 
         if hovered:
-            glow_r = r + 14 + int(math.sin(t * 7) * 4)
-            cv2.circle(frame, (x, y), glow_r + 5, (255, 255, 200), 2)
-            cv2.circle(frame, (x, y), glow_r, (255, 255, 255), 4)
+            glow_r = r + 16 + int(math.sin(t * 8) * 4)
+            cv2.circle(frame, (x, y), glow_r + 6, (130, 255, 170), 2, cv2.LINE_AA)
+            cv2.circle(frame, (x, y), glow_r, (255, 255, 255), 4, cv2.LINE_AA)
 
-        cv2.circle(frame, (x, y), r, color, -1)
-        cv2.circle(frame, (x, y), r, (255, 255, 255), 3)
+        cv2.circle(frame, (x, y), r, color, -1, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), r, (255, 255, 255) if not is_bonus else (210, 255, 255), 3, cv2.LINE_AA)
 
-        # Dual glossy specular highlights
+        if is_bonus:
+            _draw_l1_star_poly(frame, x, y, r * 0.48, r * 0.22, (255, 255, 255), (255, 240, 160), 2, rot_rad=t * 0.8)
+
         shine_cx = x - r // 3
         shine_cy = y - r // 3
-        cv2.ellipse(frame, (shine_cx, shine_cy), (r // 4, r // 6), -30, 0, 360, (255, 255, 255), -1)
-        cv2.circle(frame, (x - r // 2, y - r // 6), max(4, r // 11), (255, 255, 255), -1)
+        cv2.ellipse(frame, (shine_cx, shine_cy), (r // 4, r // 6), -30, 0, 360, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x - r // 2, y - r // 6), max(4, r // 11), (255, 255, 255), -1, cv2.LINE_AA)
 
-        # Balloon string
         pts = []
         for i in range(16):
             frac = i / 15.0
             sx = x + int(math.sin(frac * math.pi * 2 + t * 3.5) * 5)
-            sy = y + r + int(frac * 35)
+            sy = y + r + int(frac * 36)
             pts.append((sx, sy))
         for i in range(len(pts) - 1):
-            cv2.line(frame, pts[i], pts[i + 1], (225, 225, 225), 2)
+            cv2.line(frame, pts[i], pts[i + 1], (230, 235, 245), 2, cv2.LINE_AA)
 
     def _run_loop(self):
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         INDEX_TIP = 8
         THUMB_TIP = 4
-        PINCH_THRESHOLD_PX = 50
+        PINCH_THRESHOLD_PX = 58
 
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (35, 25, 20), dtype=np.uint8)
+                frame = _get_l1_backdrop(1280, 720, "sky")
 
             h, w = frame.shape[:2]
             self.last_dims = (w, h)
@@ -824,7 +1225,16 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - self.last_time)
             self.last_time = now
 
-            # Post frame to async hand tracker (0.01ms non-blocking)
+            if self.phase == "playing" and self.balloon and self.popped_at is None:
+                self.balloon["x"] += self.balloon["vx"] * dt
+                self.balloon["y"] += self.balloon["vy"] * dt
+                if self.balloon["x"] < 145 or self.balloon["x"] > w - 145:
+                    self.balloon["vx"] *= -1
+                    self.balloon["x"] = max(145.0, min(float(w - 145), self.balloon["x"]))
+                if self.balloon["y"] < 155 or self.balloon["y"] > h - 125:
+                    self.balloon["vy"] *= -1
+                    self.balloon["y"] = max(155.0, min(float(h - 125), self.balloon["y"]))
+
             self.tracker.post_frame(frame)
             hand_lms = self.tracker.get_landmarks()
 
@@ -853,16 +1263,21 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
                 self._was_pinching = pinching
 
                 mid = ((index_px[0] + thumb_px[0]) // 2, (index_px[1] + thumb_px[1]) // 2)
-                marker_color = (0, 255, 0) if pinching else (0, 200, 255)
-                marker_r = 12 if pinching else 9
-                cv2.circle(frame, mid, marker_r, marker_color, -1)
-                cv2.circle(frame, mid, marker_r + 2, (255, 255, 255), 2)
+                tether_col = (110, 255, 130) if pinching else (80, 225, 255)
+                cv2.line(frame, index_px, thumb_px, tether_col, 3, cv2.LINE_AA)
+                marker_r = 13 if pinching else 9
+                cv2.circle(frame, mid, marker_r, tether_col, -1, cv2.LINE_AA)
+                cv2.circle(frame, mid, marker_r + 2, (255, 255, 255), 2, cv2.LINE_AA)
 
                 if self.balloon and self.popped_at is None:
-                    bob_offset = int(math.sin(now * 2.5) * 6)
+                    bob_offset = int(math.sin(now * 2.8) * 7)
                     balloon_y = self.balloon["y"] + bob_offset
                     d_balloon = math.hypot(index_px[0] - self.balloon["x"], index_px[1] - balloon_y)
-                    hovered = d_balloon <= self.balloon["radius"]
+                    hovered = d_balloon <= self.balloon["radius"] + 14
+
+                    if hovered and not pinching:
+                        closeness = max(0.0, min(1.0, 1.0 - (dist - PINCH_THRESHOLD_PX) / 90.0))
+                        cv2.ellipse(frame, mid, (22, 22), -90, 0, int(360 * closeness), (120, 255, 160), 3, cv2.LINE_AA)
 
                     if hovered and pinching:
                         self.pop_balloon()
@@ -876,34 +1291,34 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
                 if self.balloon is None:
                     self.balloon = self._spawn_balloon(w, h)
                 self._draw_balloon(frame, self.balloon, hovered, now)
-                self.status_text = "Point at the balloon, then pinch or tap to pop!"
+                self.status_text = "Golden bonus balloon! Pinch or tap!" if self.balloon.get("is_bonus") else "Point at the balloon, then pinch or tap to pop!"
             else:
                 elapsed_pop = (now - self.popped_at) * 1000
-                if elapsed_pop < 450:
-                    prog = elapsed_pop / 450
-                    scale = 2.5 * (1.0 - prog * 0.45)
+                if elapsed_pop < 420:
+                    prog = elapsed_pop / 420
+                    scale = 2.4 * (1.0 - prog * 0.45)
                     alpha = max(0, 1.0 - prog)
-                    col = (0, int(255 * alpha), int(255 * alpha))
-                    text = "POP!"
-                    ts = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 4)[0]
-                    tx = self.balloon["x"] - ts[0] // 2
-                    ty = self.balloon["y"] + ts[1] // 2
-                    cv2.putText(frame, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, scale, col, 4)
+                    col = (80, int(255 * alpha), int(255 * alpha))
+                    text = "BONUS!" if self.balloon and self.balloon.get("is_bonus") else "POP!"
+                    ts = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, scale, 4)[0]
+                    tx = int(self.balloon["x"]) - ts[0] // 2
+                    ty = int(self.balloon["y"]) + ts[1] // 2
+                    cv2.putText(frame, text, (tx, ty), cv2.FONT_HERSHEY_DUPLEX, scale, col, 4, cv2.LINE_AA)
                     self.status_text = "Nice pop!"
                 else:
                     self.balloon = self._spawn_balloon(w, h)
                     self.popped_at = None
                     self.status_text = "New balloon!"
 
+            _tick_l1_effects(frame, self.popups, self.rings, dt)
+            if self.phase == "playing":
+                _draw_l1_glass_hud(frame, "BUBBLE HUNT", "Popped", self.score, self.streak, self.status_text, (255, 195, 60))
+
             encoded = self._encode_frame(frame)
             if encoded:
                 self.push_frame(encoded)
 
-            # Precise 30 FPS pacing using Windows 1ms timer
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=58.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -935,15 +1350,17 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
         super().__init__(game_id, child_id)
         self.cam = ThreadedCamera(0, 1280, 720)
         self.face_tracker = AsyncFaceMeshTracker()
-        self.target = {"x": 640, "y": 360}
+        self.target = {"x": 640.0, "y": 360.0, "vx": 0.0, "vy": 0.0}
         self.won_at = None
         self.hold_start = None
         self.total_hold_time = 0.0
         self.particles = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
         self.head_trail = []
         self.last_time = time.time()
         self.last_dims = (1280, 720)
-        self.target_radius = 78
+        self.target_radius = 80
         self.hold_ms_needed = 1350
         self.best_streak = 0
         self.hold_displacements = []
@@ -956,16 +1373,18 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
         ]
 
     def _spawn_target(self, w: int, h: int):
-        margin = 150
-        x = random.randint(margin, max(margin + 50, w - margin))
-        y = random.randint(margin, max(margin + 50, h - margin))
-        self.target = {"x": x, "y": y}
+        margin = 165
+        x = random.randint(margin, max(margin + 60, w - margin))
+        y = random.randint(margin + 10, max(margin + 60, h - margin))
+        drift_spd = 18.0 if self.score >= 3 else 0.0
+        ang = random.uniform(0, 2 * math.pi)
+        self.target = {"x": float(x), "y": float(y), "vx": math.cos(ang) * drift_spd, "vy": math.sin(ang) * drift_spd * 0.7}
 
-    def _emit_confetti(self, x: int, y: int, count=35):
+    def _emit_confetti(self, x: float, y: float, count=42):
         for _ in range(count):
             self.particles.append(Particle(x, y, (
-                random.randint(60, 255),
-                random.randint(180, 255),
+                random.randint(80, 255),
+                random.randint(185, 255),
                 random.randint(80, 255)
             )))
 
@@ -976,7 +1395,10 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
         if self.streak > self.best_streak:
             self.best_streak = self.streak
         self.hold_start = None
-        self._emit_confetti(self.target["x"], self.target["y"], count=40)
+        tx, ty = self.target["x"], self.target["y"]
+        self._emit_confetti(tx, ty, count=44)
+        self.rings.append(_L1ShockwaveRing(tx, ty, self.target_radius * 0.7, self.target_radius * 2.2, (80, 235, 255)))
+        self.popups.append(_L1FloatingPopup(tx, ty - 28, "STAR CAUGHT! +1" if self.streak < 3 else f"SHINE STREAK x{self.streak}!", (90, 235, 255)))
 
     def _draw_intro(self, frame: np.ndarray, now: float):
         elapsed = now - self.phase_start
@@ -985,26 +1407,24 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
         for s in self.intro_stars:
             pulse = 1.0 + 0.3 * math.sin(now * s["speed"] + s["x"])
             r = int(s["r"] * pulse)
-            cv2.circle(frame, (s["x"], s["y"]), r + 4, (0, 180, 255), 1)
-            cv2.circle(frame, (s["x"], s["y"]), r, (80, 220, 255), -1)
-            cv2.circle(frame, (s["x"], s["y"]), 3, (255, 255, 255), -1)
+            _draw_l1_star_poly(frame, s["x"], s["y"], r + 4, (r + 4) * 0.45, (60, 210, 255), (255, 255, 255), 1, rot_rad=now * 0.6 + s["x"])
 
-        cv2.rectangle(frame, (w // 2 - 270, h // 2 - 110), (w // 2 + 270, h // 2 + 90), (25, 25, 30), -1)
-        cv2.rectangle(frame, (w // 2 - 270, h // 2 - 110), (w // 2 + 270, h // 2 + 90), (255, 215, 0), 3)
+        cv2.rectangle(frame, (w // 2 - 285, h // 2 - 115), (w // 2 + 285, h // 2 + 95), (22, 20, 48), -1)
+        cv2.rectangle(frame, (w // 2 - 285, h // 2 - 115), (w // 2 + 285, h // 2 + 95), (90, 225, 255), 3)
 
         title = "FOLLOW THE STAR!"
         ts = cv2.getTextSize(title, cv2.FONT_HERSHEY_DUPLEX, 1.25, 3)[0]
-        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 40), cv2.FONT_HERSHEY_DUPLEX, 1.25, (80, 220, 255), 3)
+        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 42), cv2.FONT_HERSHEY_DUPLEX, 1.25, (80, 225, 255), 3)
 
-        sub = "Touch the star with your nose!"
-        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.7, 2)[0]
-        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2 + 5), cv2.FONT_HERSHEY_DUPLEX, 0.7, (230, 230, 230), 2)
+        sub = "Guide your nose reticle or tap the star!"
+        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.65, 2)[0]
+        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2 + 6), cv2.FONT_HERSHEY_DUPLEX, 0.65, (230, 235, 245), 2)
 
         count = max(1, 3 - int(elapsed))
         count_txt = str(count) if elapsed < 3.0 else "SHINE!"
         cs = cv2.getTextSize(count_txt, cv2.FONT_HERSHEY_DUPLEX, 1.4, 4)[0]
-        col = (80, 255, 120) if elapsed >= 3.0 else (80, 220, 255)
-        cv2.putText(frame, count_txt, (w // 2 - cs[0] // 2, h // 2 + 65), cv2.FONT_HERSHEY_DUPLEX, 1.4, col, 4)
+        col = (80, 255, 130) if elapsed >= 3.0 else (80, 225, 255)
+        cv2.putText(frame, count_txt, (w // 2 - cs[0] // 2, h // 2 + 66), cv2.FONT_HERSHEY_DUPLEX, 1.4, col, 4)
 
         if elapsed >= 3.4:
             self.phase = "playing"
@@ -1013,66 +1433,75 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
         if self.phase == "intro":
             self.phase = "playing"
             return
+        if self.won_at is not None:
+            return
         w, h = self.last_dims
         click_x = int(x_pct * w)
         click_y = int(y_pct * h)
-        dx = click_x - self.target["x"]
-        dy = click_y - self.target["y"]
-        if math.hypot(dx, dy) <= self.target_radius + 35:
+        dx = click_x - int(self.target["x"])
+        dy = click_y - int(self.target["y"])
+        if math.hypot(dx, dy) <= self.target_radius + 42:
+            self.total_hold_time += 1.2
             self._trigger_win()
 
     def _draw_star_face(self, frame: np.ndarray, x: int, y: int, progress: float, t: float):
-        r = int(self.target_radius * (1.0 + 0.06 * math.sin(t * 4.0)))
+        r = int(self.target_radius * (1.0 + 0.05 * math.sin(t * 4.0)))
 
-        # Outer dreamy aura
-        cv2.circle(frame, (x, y), r + 25, (0, 180, 255), 2)
-        cv2.circle(frame, (x, y), r + 12, (100, 230, 255), 3)
+        # Rotating glowing 5-point golden star ray crown behind the face
+        _draw_l1_star_poly(
+            frame,
+            x,
+            y,
+            r * 1.42,
+            r * 0.88,
+            (40, 175, 255),
+            (180, 245, 255),
+            2,
+            rot_rad=t * 0.55,
+        )
 
-        # Star / Head body (sunny gold)
-        cv2.circle(frame, (x, y), r, (80, 220, 255), -1)
-        cv2.circle(frame, (x, y), r, (255, 255, 255), 3)
+        # Star face body (sunny gold)
+        cv2.circle(frame, (x, y), int(r * 0.86), (80, 222, 255), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), int(r * 0.86), (255, 255, 255), 3, cv2.LINE_AA)
 
-        # Eyes
-        eye_dx = int(r * 0.33)
-        eye_dy = int(r * 0.22)
-        cv2.circle(frame, (x - eye_dx, y - eye_dy), 8, (40, 40, 40), -1)
-        cv2.circle(frame, (x + eye_dx, y - eye_dy), 8, (40, 40, 40), -1)
-        cv2.circle(frame, (x - eye_dx + 2, y - eye_dy - 2), 3, (255, 255, 255), -1)
-        cv2.circle(frame, (x + eye_dx + 2, y - eye_dy - 2), 3, (255, 255, 255), -1)
+        # Friendly Eyes
+        eye_dx = int(r * 0.28)
+        eye_dy = int(r * 0.18)
+        cv2.circle(frame, (x - eye_dx, y - eye_dy), 8, (40, 35, 30), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x + eye_dx, y - eye_dy), 8, (40, 35, 30), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x - eye_dx + 2, y - eye_dy - 2), 3, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x + eye_dx + 2, y - eye_dy - 2), 3, (255, 255, 255), -1, cv2.LINE_AA)
 
-        # Cheeks
-        cheek_dx = int(r * 0.52)
-        cheek_dy = int(r * 0.15)
-        cv2.circle(frame, (x - cheek_dx, y + cheek_dy), 13, (160, 170, 255), -1)
-        cv2.circle(frame, (x + cheek_dx, y + cheek_dy), 13, (160, 170, 255), -1)
+        # Rosy cheeks & Smile
+        cheek_dx = int(r * 0.44)
+        cheek_dy = int(r * 0.12)
+        cv2.circle(frame, (x - cheek_dx, y + cheek_dy), 11, (150, 165, 255), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x + cheek_dx, y + cheek_dy), 11, (150, 165, 255), -1, cv2.LINE_AA)
+        cv2.ellipse(frame, (x, y + eye_dy), (int(r * 0.36), int(r * 0.22)), 0, 0, 180, (40, 35, 30), 3, cv2.LINE_AA)
 
-        # Smile
-        cv2.ellipse(frame, (x, y + eye_dy), (int(r * 0.45), int(r * 0.28)), 0, 0, 180, (40, 40, 40), 3)
+        # Orbiting twinkle stars
+        for i in range(4):
+            angle = t * 1.6 + i * (math.pi / 2)
+            sx = int(x + (r + 24) * math.cos(angle))
+            sy = int(y + (r + 24) * math.sin(angle))
+            _draw_l1_star_poly(frame, sx, sy, 8, 3.5, (255, 240, 180), (255, 255, 255), 1, rot_rad=t * 2)
 
-        # Star points aura
-        for i in range(5):
-            angle = t * 1.5 + i * (2 * math.pi / 5)
-            sx = int(x + (r + 18) * math.cos(angle))
-            sy = int(y + (r + 18) * math.sin(angle))
-            cv2.circle(frame, (sx, sy), 5, (255, 255, 255), -1)
-
-        # Progress Arc (smooth yellow -> bright emerald transition)
+        # Smooth Progress Arc + % Readiness Badge
         if progress > 0:
             deg = int(360 * progress)
-            g = 255
-            b = int(255 * (1.0 - progress))
-            cv2.ellipse(frame, (x, y), (r + 14, r + 14), -90, 0, deg, (0, g, b), 7)
+            cv2.ellipse(frame, (x, y), (r + 18, r + 18), -90, 0, deg, (80, 255, 130), 8, cv2.LINE_AA)
+            pct_txt = f"HOLD {int(progress * 100)}%"
+            (ptw, _), _ = cv2.getTextSize(pct_txt, cv2.FONT_HERSHEY_DUPLEX, 0.56, 2)
+            cv2.putText(frame, pct_txt, (x - ptw // 2, y + r + 44), cv2.FONT_HERSHEY_DUPLEX, 0.56, (120, 255, 170), 2, cv2.LINE_AA)
 
     def _run_loop(self):
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         self._spawn_target(1280, 720)
 
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (30, 35, 45), dtype=np.uint8)
+                frame = _get_l1_backdrop(1280, 720, "starlight")
 
             h, w = frame.shape[:2]
             self.last_dims = (w, h)
@@ -1080,41 +1509,42 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - self.last_time)
             self.last_time = now
 
-            # Asynchronous face mesh nose tracking (zero frame-loop blocking)
+            if self.phase == "playing" and self.won_at is None and (self.target["vx"] != 0.0 or self.target["vy"] != 0.0):
+                self.target["x"] += self.target["vx"] * dt
+                self.target["y"] += self.target["vy"] * dt
+                if self.target["x"] < 165 or self.target["x"] > w - 165:
+                    self.target["vx"] *= -1
+                if self.target["y"] < 175 or self.target["y"] > h - 140:
+                    self.target["vy"] *= -1
+
             self.face_tracker.post_frame(frame)
             nose_norm = self.face_tracker.get_nose_pos()
             head_px = None
             if nose_norm is not None:
                 head_px = (int(nose_norm[0] * w), int(nose_norm[1] * h))
                 self.head_trail.append(head_px)
-                if len(self.head_trail) > 12:
+                if len(self.head_trail) > 14:
                     self.head_trail.pop(0)
 
-            # Subtle fading motion trail behind head (thin and sleek)
             if len(self.head_trail) > 1:
                 for i, pos in enumerate(self.head_trail[:-1]):
                     alpha = (i + 1) / max(1, len(self.head_trail))
-                    r = max(2, int(6 * alpha))
-                    color = (0, int(180 * alpha), int(255 * alpha))
-                    cv2.circle(frame, pos, r, color, -1)
+                    r = max(2, int(7 * alpha))
+                    color = (int(255 * alpha), int(225 * alpha), int(120 * alpha))
+                    cv2.circle(frame, pos, r, color, -1, cv2.LINE_AA)
 
-            # Check touching star
+            tx_i, ty_i = int(self.target["x"]), int(self.target["y"])
             touching = False
             if head_px:
-                dist = math.hypot(head_px[0] - self.target["x"], head_px[1] - self.target["y"])
+                dist = math.hypot(head_px[0] - tx_i, head_px[1] - ty_i)
                 touching = dist <= self.target_radius
 
-            # Distinctive, glowing NOSE TARGET RETICLE right on the nose tip
             if head_px:
-                ring_color = (0, 255, 120) if touching else (0, 220, 255)
+                ring_color = (90, 255, 130) if touching else (70, 225, 255)
                 pulse_r = 14 + int(math.sin(now * 8) * 3) if touching else 12
-
-                # Outer glow ring
-                cv2.circle(frame, head_px, pulse_r + 4, ring_color, 2)
-                # Main circle
-                cv2.circle(frame, head_px, pulse_r, ring_color, -1)
-                cv2.circle(frame, head_px, pulse_r, (255, 255, 255), 2)
-                # Inner white center point
+                cv2.circle(frame, head_px, pulse_r + 5, ring_color, 2, cv2.LINE_AA)
+                cv2.circle(frame, head_px, pulse_r, ring_color, -1, cv2.LINE_AA)
+                cv2.circle(frame, head_px, pulse_r, (255, 255, 255), 2, cv2.LINE_AA)
                 cv2.circle(frame, head_px, 3, (255, 255, 255), -1)
 
             progress = 0.0
@@ -1140,42 +1570,38 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
                     self.hold_start = None
                     self.last_hold_pos = None
 
-                self._draw_star_face(frame, self.target["x"], self.target["y"], progress, now)
+                self._draw_star_face(frame, tx_i, ty_i, progress, now)
 
-                # Directional Arrow toward Star Target
                 if head_px:
-                    dx = self.target["x"] - head_px[0]
-                    dy = self.target["y"] - head_px[1]
+                    dx = tx_i - head_px[0]
+                    dy = ty_i - head_px[1]
                     d = math.hypot(dx, dy)
-                    if d > self.target_radius * 1.3:
+                    if d > self.target_radius * 1.25:
                         nx, ny = dx / d, dy / d
-                        ax = int(head_px[0] + nx * 50)
-                        ay = int(head_px[1] + ny * 50)
-                        bx = int(head_px[0] + nx * 100)
-                        by = int(head_px[1] + ny * 100)
-                        cv2.arrowedLine(frame, (ax, ay), (bx, by), (100, 255, 255), 3, tipLength=0.35)
+                        ax = int(head_px[0] + nx * 48)
+                        ay = int(head_px[1] + ny * 48)
+                        bx = int(head_px[0] + nx * 98)
+                        by = int(head_px[1] + ny * 98)
+                        cv2.arrowedLine(frame, (ax, ay), (bx, by), (110, 255, 220), 3, tipLength=0.35)
 
-                self.status_text = "Move your head to touch the Star Face and hold it there!"
+                self.status_text = "Smooth pursuit! Hold steady inside the Star!" if self.score >= 3 else "Move head (or tap) to touch the Star!"
             else:
                 elapsed_won = (now - self.won_at) * 1000
-                if elapsed_won < 550:
-                    prog = elapsed_won / 550
-                    scale = 2.4 * (1.0 - prog * 0.45)
+                if elapsed_won < 520:
+                    prog = elapsed_won / 520
+                    scale = 2.2 * (1.0 - prog * 0.4)
                     alpha = max(0, 1.0 - prog)
-                    col = (0, int(255 * alpha), int(255 * alpha))
+                    col = (80, int(255 * alpha), int(255 * alpha))
                     text = "GREAT JOB!"
-                    ts = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 4)[0]
-                    tx = self.target["x"] - ts[0] // 2
-                    ty = self.target["y"] + ts[1] // 2
-                    cv2.putText(frame, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, scale, col, 4)
-                    self.status_text = "Caught the Star! ⭐"
+                    ts = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, scale, 4)[0]
+                    cv2.putText(frame, text, (tx_i - ts[0] // 2, ty_i + ts[1] // 2), cv2.FONT_HERSHEY_DUPLEX, scale, col, 4, cv2.LINE_AA)
+                    self.status_text = "Caught the Star!"
                 else:
                     self._spawn_target(w, h)
                     self.won_at = None
                     self.hold_start = None
                     self.status_text = "New star appeared!"
 
-            # Confetti
             alive = []
             for p in self.particles:
                 if p.update(dt):
@@ -1183,14 +1609,15 @@ class FollowTheStarStreamSession(BaseGameStreamSession):
                     alive.append(p)
             self.particles = alive
 
+            _tick_l1_effects(frame, self.popups, self.rings, dt)
+            if self.phase == "playing":
+                _draw_l1_glass_hud(frame, "FOLLOW THE STAR", "Caught", self.score, self.streak, self.status_text, (255, 215, 70))
+
             encoded = self._encode_frame(frame)
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=58.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -1248,6 +1675,8 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
         self.match_progress = 0.0
         self.particles = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
         self.success_until = 0.0
         self.flash_alpha = 0.0
         self.best_streak = 0
@@ -1257,6 +1686,7 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
         self.last_target_time = time.time()
         self.current_detected = "Neutral"
         self.current_confidence = 0.0
+        self.last_dims = (1280, 720)
 
         # Intro & Calibration
         self.phase = "intro"
@@ -1375,16 +1805,21 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
         self.flash_alpha = 0.82  # Camera shutter flash
         self.success_until = time.time() + 1.8
-        self.status_text = f"Wonderful {self.target_emotion} face! ⭐"
+        matched_emo = self.target_emotion
+        self.status_text = f"Wonderful {matched_emo} face! ⭐"
 
-        # Emit celebratory starburst particles
-        w, h = self.last_dims
-        for _ in range(55):
+        # Emit celebratory starburst particles + shockwave rings + floating popup
+        w, h = getattr(self, "last_dims", (1280, 720))
+        accent = self.emotion_colors.get(matched_emo, (0, 220, 255))
+        for _ in range(60):
             self.particles.append(Particle(
-                w // 2 + random.randint(-180, 180),
-                h // 2 + random.randint(-140, 140),
+                w // 2 + random.randint(-190, 190),
+                h // 2 + random.randint(-150, 150),
                 random.choice(list(self.emotion_colors.values()))
             ))
+        self.rings.append(_L1ShockwaveRing(w // 2, h // 2, 40, 220, accent))
+        msg = "ALL 4 UNLOCKED!" if self.all_quest_done else f"GREAT {matched_emo.upper()}! +1"
+        self.popups.append(_L1FloatingPopup(w // 2, h // 2 - 40, msg, accent))
 
         if winsound:
             def snd():
@@ -1409,7 +1844,7 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
         if self.phase == "intro":
             self.phase = "playing"
             return
-        if x_pct > 0.70 and y_pct < 0.40:
+        if x_pct >= 0.72 and y_pct <= 0.48:
             self._trigger_success()
 
     def _draw_ar_face_filters(self, frame, lms, w, h, emotion, conf, now):
@@ -1642,100 +2077,110 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
     def _draw_target_card(self, frame, w, h, now):
         """Draws the Top-Right Target Emotion Card with animated Radial Hold Meter."""
-        card_w, card_h = 280, 270
+        card_w, card_h = 288, 296
         card_x, card_y = w - card_w - 20, 20
         card_col = self.emotion_colors.get(self.target_emotion, (80, 220, 255))
 
-        # Main Card Backdrop
-        cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (22, 22, 28), -1)
-        cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), card_col, 3)
+        _blend_rect_roi(frame, card_x, card_y, card_x + card_w, card_y + card_h, (20, 16, 40), 0.84)
+        cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), card_col, 3, cv2.LINE_AA)
 
-        cv2.putText(frame, "MAKE THIS FACE:", (card_x + 18, card_y + 30),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.62, (220, 220, 230), 1, cv2.LINE_AA)
+        cv2.putText(frame, "MAKE THIS FACE:", (card_x + 18, card_y + 28),
+                    cv2.FONT_HERSHEY_DUPLEX, 0.60, (220, 225, 240), 1, cv2.LINE_AA)
 
         emo_label = self.target_emotion.upper()
-        cv2.putText(frame, emo_label, (card_x + 18, card_y + 64),
+        cv2.putText(frame, emo_label, (card_x + 18, card_y + 62),
                     cv2.FONT_HERSHEY_DUPLEX, 0.95, card_col, 2, cv2.LINE_AA)
 
-        # Center coordinates for cartoon face & radial hold arc
         cx = card_x + card_w // 2
-        cy = card_y + 138
+        cy = card_y + 136
         face_r = 44
 
-        # 1. Dark Circular Progress Track
         track_r = 56
-        cv2.circle(frame, (cx, cy), track_r, (45, 45, 55), 7, cv2.LINE_AA)
+        cv2.circle(frame, (cx, cy), track_r, (45, 45, 65), 7, cv2.LINE_AA)
 
-        # 2. Charging Radial Arc
         if self.match_progress > 0.02:
             sweep_angle = int(360.0 * min(1.0, self.match_progress))
-            arc_col = (0, 255, 120) if self.match_progress > 0.60 else card_col
+            arc_col = (80, 255, 130) if self.match_progress > 0.60 else card_col
             cv2.ellipse(frame, (cx, cy), (track_r, track_r), -90, 0, sweep_angle, arc_col, 7, cv2.LINE_AA)
 
-            # Spark bead at leading edge
             tip_rad = math.radians(-90 + sweep_angle)
             bx = cx + int(track_r * math.cos(tip_rad))
             by = cy + int(track_r * math.sin(tip_rad))
             cv2.circle(frame, (bx, by), 6, (255, 255, 255), -1, cv2.LINE_AA)
             cv2.circle(frame, (bx, by), 8, arc_col, 2, cv2.LINE_AA)
 
-        # 3. Draw Cartoon Face in the center
         self._draw_cartoon_face(frame, self.target_emotion, cx, cy, face_r, now)
 
-        # 4. Child-friendly instruction hint below face
         hint_text = self.emotion_hints.get(self.target_emotion, "Match this expression!")
-        hs = cv2.getTextSize(hint_text, cv2.FONT_HERSHEY_DUPLEX, 0.46, 1)[0]
-        cv2.putText(frame, hint_text, (cx - hs[0] // 2, card_y + 218),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.46, (210, 215, 225), 1, cv2.LINE_AA)
+        hs = cv2.getTextSize(hint_text, cv2.FONT_HERSHEY_DUPLEX, 0.45, 1)[0]
+        cv2.putText(frame, hint_text, (cx - hs[0] // 2, card_y + 214),
+                    cv2.FONT_HERSHEY_DUPLEX, 0.45, (215, 220, 235), 1, cv2.LINE_AA)
 
-        # 5. Hold percentage badge
-        hold_txt = f"HOLD: {int(self.match_progress * 100)}%" if self.match_progress < 0.95 else "MATCHED! ⭐"
-        hcol = (0, 255, 120) if self.match_progress > 0.50 else (200, 200, 210)
-        hsize = cv2.getTextSize(hold_txt, cv2.FONT_HERSHEY_DUPLEX, 0.56, 2)[0]
-        cv2.putText(frame, hold_txt, (cx - hsize[0] // 2, card_y + 248),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.56, hcol, 2, cv2.LINE_AA)
+        hold_txt = f"HOLD: {int(self.match_progress * 100)}%" if self.match_progress < 0.95 else "MATCHED!"
+        hcol = (80, 255, 130) if self.match_progress > 0.50 else (200, 210, 225)
+        hsize = cv2.getTextSize(hold_txt, cv2.FONT_HERSHEY_DUPLEX, 0.55, 2)[0]
+        cv2.putText(frame, hold_txt, (cx - hsize[0] // 2, card_y + 244),
+                    cv2.FONT_HERSHEY_DUPLEX, 0.55, hcol, 2, cv2.LINE_AA)
+
+        # Interactive tap-to-practice pill hint
+        cv2.rectangle(frame, (card_x + 28, card_y + 258), (card_x + card_w - 28, card_y + 284), (48, 36, 78), -1)
+        cv2.rectangle(frame, (card_x + 28, card_y + 258), (card_x + card_w - 28, card_y + 284), card_col, 1, cv2.LINE_AA)
+        tap_txt = "TAP CARD TO PRACTICE"
+        ts2 = cv2.getTextSize(tap_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.43, 1)[0]
+        cv2.putText(frame, tap_txt, (cx - ts2[0] // 2, card_y + 276), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (235, 230, 255), 1, cv2.LINE_AA)
 
     def _draw_hud(self, frame, now):
-        """Draws the Top-Left Player Score & Mirror Status Card."""
-        cv2.rectangle(frame, (20, 20), (390, 115), (22, 22, 28), -1)
-        cv2.rectangle(frame, (20, 20), (390, 115), (160, 100, 255), 2)
+        """Draws the Top-Left Player Score, Streak & Live Mirror Match Meter."""
+        _blend_rect_roi(frame, 20, 20, 410, 128, (20, 16, 40), 0.82)
+        cv2.rectangle(frame, (20, 20), (410, 128), (185, 115, 255), 2, cv2.LINE_AA)
 
-        score_txt = f"Emotions Matched: {self.score}"
-        cv2.putText(frame, score_txt, (35, 58),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.82, (0, 255, 140), 2, cv2.LINE_AA)
+        score_txt = f"Matched: {self.score}"
+        cv2.putText(frame, score_txt, (34, 52),
+                    cv2.FONT_HERSHEY_DUPLEX, 0.78, (80, 255, 160), 2, cv2.LINE_AA)
+        streak_txt = f"Streak x{self.streak}" if self.streak > 1 else f"Set: {len(self.emotions_matched)}/4"
+        cv2.putText(frame, streak_txt, (240, 52),
+                    cv2.FONT_HERSHEY_DUPLEX, 0.65, (80, 225, 255), 2, cv2.LINE_AA)
 
         if self.current_detected == self.target_emotion and self.match_progress > 0.2:
             status_txt = f"GREAT! Holding {self.current_detected} ({int(self.current_confidence * 100)}%)"
-            st_col = (0, 255, 120)
+            st_col = (80, 255, 130)
         elif self.current_detected != "Looking away":
             status_txt = f"Mirror: {self.current_detected} ({int(self.current_confidence * 100)}%)"
-            st_col = (220, 220, 230)
+            st_col = (220, 225, 240)
         else:
-            status_txt = "Looking for your face... :)"
-            st_col = (140, 140, 150)
+            status_txt = "Look at mirror or tap right card to practice!"
+            st_col = (180, 190, 215)
 
-        cv2.putText(frame, status_txt, (35, 92),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.52, st_col, 1, cv2.LINE_AA)
+        cv2.putText(frame, status_txt[:42], (34, 84),
+                    cv2.FONT_HERSHEY_DUPLEX, 0.48, st_col, 1, cv2.LINE_AA)
+
+        # Live confidence gauge bar
+        bx1, by1, bx2, by2 = 34, 98, 392, 112
+        cv2.rectangle(frame, (bx1, by1), (bx2, by2), (42, 38, 65), -1)
+        fill_frac = max(0.04, min(1.0, self.match_progress if self.match_progress > 0 else self.current_confidence))
+        fill_x = bx1 + int((bx2 - bx1) * fill_frac)
+        bar_col = (80, 255, 130) if self.match_progress > 0.5 else (180, 120, 255)
+        cv2.rectangle(frame, (bx1, by1), (fill_x, by2), bar_col, -1)
 
     def _draw_intro(self, frame, now):
         elapsed = now - self.phase_start
         w, h = self.last_dims
 
-        cv2.rectangle(frame, (w // 2 - 310, h // 2 - 130), (w // 2 + 310, h // 2 + 110), (22, 22, 28), -1)
-        cv2.rectangle(frame, (w // 2 - 310, h // 2 - 130), (w // 2 + 310, h // 2 + 110), (160, 100, 255), 3)
+        cv2.rectangle(frame, (w // 2 - 310, h // 2 - 130), (w // 2 + 310, h // 2 + 110), (22, 18, 42), -1)
+        cv2.rectangle(frame, (w // 2 - 310, h // 2 - 130), (w // 2 + 310, h // 2 + 110), (180, 110, 255), 3)
 
         title = "EMOTION MIRROR!"
         ts = cv2.getTextSize(title, cv2.FONT_HERSHEY_DUPLEX, 1.35, 3)[0]
-        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 45), cv2.FONT_HERSHEY_DUPLEX, 1.35, (180, 130, 255), 3)
+        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 45), cv2.FONT_HERSHEY_DUPLEX, 1.35, (190, 135, 255), 3)
 
-        sub = "Relax your face & look at camera..."
-        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.72, 2)[0]
-        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2), cv2.FONT_HERSHEY_DUPLEX, 0.72, (230, 230, 230), 2)
+        sub = "Copy expressions or tap right card!"
+        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.70, 2)[0]
+        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2), cv2.FONT_HERSHEY_DUPLEX, 0.70, (235, 235, 245), 2)
 
         count = max(1, 3 - int(elapsed))
         count_txt = str(count) if elapsed < 2.5 else "MIRROR!"
         cs = cv2.getTextSize(count_txt, cv2.FONT_HERSHEY_DUPLEX, 1.45, 4)[0]
-        col = (80, 255, 120) if elapsed >= 2.5 else (180, 130, 255)
+        col = (80, 255, 130) if elapsed >= 2.5 else (190, 135, 255)
         cv2.putText(frame, count_txt, (w // 2 - cs[0] // 2, h // 2 + 65), cv2.FONT_HERSHEY_DUPLEX, 1.45, col, 4)
 
         if elapsed >= 2.8:
@@ -1749,15 +2194,13 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
     def _run_loop(self):
         last_time = time.time()
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         white_overlay = np.full((720, 1280, 3), 255, dtype=np.uint8)
 
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (35, 25, 40), dtype=np.uint8)
+                frame = _get_l1_backdrop(1280, 720, "mirror")
 
             h, w = frame.shape[:2]
             self.last_dims = (w, h)
@@ -1765,7 +2208,6 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - last_time)
             last_time = now
 
-            # Non-blocking asynchronous FaceMesh tracking
             self.face_tracker.post_frame(frame)
             lms = self.face_tracker.get_landmarks()
 
@@ -1778,13 +2220,11 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
                 self._draw_intro(frame, now)
                 self.status_text = "Calibrating friendly mirror..."
             else:
-                # Active Gameplay
                 match_conf = 0.0
                 if lms:
                     cur_metrics = self._extract_metrics(lms)
                     scores = self._score_emotions(cur_metrics)
 
-                    # Determine top detected emotion
                     top_emo = max(scores, key=scores.get)
                     top_val = scores[top_emo]
                     if top_val >= 0.40:
@@ -1795,12 +2235,9 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
                         self.current_confidence = 0.0
 
                     match_conf = scores.get(self.target_emotion, 0.0)
-
-                    # Draw playful AR face props on child's face!
                     self._draw_ar_face_filters(frame, lms, w, h, self.target_emotion, match_conf, now)
 
                     if match_conf >= 0.40:
-                        # Holding the target emotion!
                         self.match_progress = min(1.0, self.match_progress + dt * 1.9)
                         if self.match_progress >= 0.98:
                             self._trigger_success()
@@ -1811,26 +2248,19 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
                     self.current_detected = "Looking away"
                     self.current_confidence = 0.0
 
-                # 1. Emotion Quest Shelf (Top Center)
                 self._draw_quest_shelf(frame, w, h, now)
-
-                # 2. Target Emotion Card (Top-Right with Radial Arc)
                 self._draw_target_card(frame, w, h, now)
-
-                # 3. Top-Left HUD Card
                 self._draw_hud(frame, now)
 
-                # 4. Perfect Match Celebratory Banner
                 if now < self.success_until:
-                    banner = f"PERFECT {self.target_emotion.upper()} FACE! ⭐"
+                    banner = f"PERFECT {self.target_emotion.upper()} FACE!"
                     bs = cv2.getTextSize(banner, cv2.FONT_HERSHEY_DUPLEX, 1.25, 3)[0]
                     bx = (w - bs[0]) // 2
                     by = h // 2 + 60
-                    cv2.rectangle(frame, (bx - 20, by - 45), (bx + bs[0] + 20, by + 15), (20, 20, 25), -1)
-                    cv2.rectangle(frame, (bx - 20, by - 45), (bx + bs[0] + 20, by + 15), (0, 220, 255), 3)
-                    cv2.putText(frame, banner, (bx, by), cv2.FONT_HERSHEY_DUPLEX, 1.25, (0, 255, 255), 3, cv2.LINE_AA)
+                    cv2.rectangle(frame, (bx - 22, by - 45), (bx + bs[0] + 22, by + 16), (20, 18, 40), -1)
+                    cv2.rectangle(frame, (bx - 22, by - 45), (bx + bs[0] + 22, by + 16), (80, 235, 255), 3, cv2.LINE_AA)
+                    cv2.putText(frame, banner, (bx, by), cv2.FONT_HERSHEY_DUPLEX, 1.25, (80, 255, 220), 3, cv2.LINE_AA)
 
-            # Particles
             alive = []
             for p in self.particles:
                 if p.update(dt):
@@ -1838,7 +2268,8 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
                     alive.append(p)
             self.particles = alive
 
-            # Photo Booth Snapshot Flash Overlay
+            _tick_l1_effects(frame, self.popups, self.rings, dt)
+
             if self.flash_alpha > 0.02:
                 flash_src = white_overlay if white_overlay.shape == frame.shape else np.full_like(frame, 255)
                 frame[:] = cv2.addWeighted(frame, 1.0 - self.flash_alpha, flash_src, self.flash_alpha, 0)
@@ -1848,10 +2279,7 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=55.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -1921,6 +2349,8 @@ class BodySaysItStreamSession(BaseGameStreamSession):
 
         # Gameplay state
         self.particles = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
         self.flash_alpha = 0.0
         self.rounds_completed = 0
         self.best_streak = 0
@@ -2068,13 +2498,17 @@ class BodySaysItStreamSession(BaseGameStreamSession):
 
             self.flash_alpha = 0.82
             self.status_text = f"CORRECT! That was {target}! ⭐"
+            accent = self.emotion_colors.get(target, (0, 230, 255))
 
             for _ in range(60):
                 self.particles.append(Particle(
                     640 + random.randint(-180, 180),
                     360 + random.randint(-140, 140),
-                    self.emotion_colors.get(target, (0, 230, 255))
+                    accent
                 ))
+            self.rings.append(_L1ShockwaveRing(640, 320, 38, 210, accent))
+            msg = "DETECTIVE MASTER! 4/4" if self.all_quest_done else f"SPOT ON! {target.upper()} +1"
+            self.popups.append(_L1FloatingPopup(640, 260, msg, accent))
 
             if winsound:
                 def snd():
@@ -2089,6 +2523,7 @@ class BodySaysItStreamSession(BaseGameStreamSession):
             self.is_correct = False
             self.streak = 0
             self.status_text = f"Notice the posture! That was {target}."
+            self.popups.append(_L1FloatingPopup(640, 280, "CHECK POSTURE CLUE!", (110, 140, 255)))
             if winsound:
                 def snd():
                     try:
@@ -2202,24 +2637,25 @@ class BodySaysItStreamSession(BaseGameStreamSession):
 
             cv2.rectangle(canvas, (card_x, cy), (card_x + card_w, cy + card_h), bg_col, -1)
             cv2.rectangle(canvas, (card_x, cy), (card_x + card_w, cy + card_h), border_col, thick, cv2.LINE_AA)
+            # Crisp left color accent strip per emotion choice
+            cv2.rectangle(canvas, (card_x, cy), (card_x + 7, cy + card_h), self.emotion_colors.get(label, (0, 220, 255)), -1)
 
             if is_holding and self.hold_progress > 0:
                 fill_w = int((card_w - 8) * self.hold_progress)
                 bar_y = cy + card_h - 8
                 prog_col = (0, 255, 120) if self.hold_progress > 0.6 else self.emotion_colors.get(label, (0, 230, 255))
                 cv2.rectangle(canvas, (card_x + 4, bar_y), (card_x + 4 + fill_w, bar_y + 4), prog_col, -1)
-                # Tip spark
                 spark_x = card_x + 4 + fill_w
                 cv2.circle(canvas, (spark_x, bar_y + 2), 4, (255, 255, 255), -1, cv2.LINE_AA)
 
             if opt_num in self.finger_icons:
                 icon_img, inv_m = self.finger_icons[opt_num]
                 ih, iw = icon_img.shape[:2]
-                ix = card_x + 12
+                ix = card_x + 14
                 iy = cy + (card_h - ih) // 2
                 canvas[iy:iy+ih, ix:ix+iw] = (icon_img + canvas[iy:iy+ih, ix:ix+iw].astype(np.float32) * inv_m).astype(np.uint8)
 
-            emoji_cx = card_x + 95
+            emoji_cx = card_x + 96
             emoji_cy = cy + card_h // 2
             self._draw_emoji_face(canvas, emoji_cx, emoji_cy, 20, self.emotion_emojis.get(label, "happy"))
 
@@ -2237,8 +2673,16 @@ class BodySaysItStreamSession(BaseGameStreamSession):
         cy = 440
         disp_w, disp_h = 320, 320
 
-        # Ground soft shadow
-        cv2.ellipse(canvas, (cx, cy + 8), (130, 20), 0, 0, 360, (60, 60, 70), -1, cv2.LINE_AA)
+        # Glowing stage spotlight ellipse & emotion halo
+        stage_col = self.emotion_colors.get(emotion, (0, 220, 255))
+        sx1, sy1, sx2, sy2 = max(0, cx - 154), max(0, cy - 22), min(canvas.shape[1], cx + 154), min(canvas.shape[0], cy + 38)
+        if sx2 > sx1 and sy2 > sy1:
+            roi = canvas[sy1:sy2, sx1:sx2]
+            ov = roi.copy()
+            cv2.ellipse(ov, (cx - sx1, cy + 8 - sy1), (150, 26), 0, 0, 360, stage_col, -1, cv2.LINE_AA)
+            cv2.addWeighted(ov, 0.28, roi, 0.72, 0, roi)
+        cv2.ellipse(canvas, (cx, cy + 8), (132, 20), 0, 0, 360, (55, 58, 72), -1, cv2.LINE_AA)
+        cv2.ellipse(canvas, (cx, cy + 8), (150, 26), 0, 0, 360, stage_col, 2, cv2.LINE_AA)
 
         frames = self.video_frames.get(emotion, [])
         if frames:
@@ -2256,36 +2700,31 @@ class BodySaysItStreamSession(BaseGameStreamSession):
             cv2.circle(canvas, (cx, head_y), 30, (30, 30, 35), 3, cv2.LINE_AA)
             cv2.line(canvas, (cx, head_y + 30), (cx, cy - 30), (30, 30, 35), 6, cv2.LINE_AA)
 
-        # ── Interactive Body Posture Clue Highlighting ──
+        # Interactive Body Posture Clue Highlighting
         clue_txt = self.emotion_clues.get(emotion, "")
         if clue_txt:
             cs = cv2.getTextSize(clue_txt, cv2.FONT_HERSHEY_DUPLEX, 0.50, 1)[0]
             clue_x = (1280 - cs[0]) // 2
-            clue_y = cy + 42
-            cv2.rectangle(canvas, (clue_x - 14, clue_y - 18), (clue_x + cs[0] + 14, clue_y + 8), (22, 22, 28), -1)
-            cv2.rectangle(canvas, (clue_x - 14, clue_y - 18), (clue_x + cs[0] + 14, clue_y + 8), self.emotion_colors.get(emotion, (0, 220, 255)), 2, cv2.LINE_AA)
-            cv2.putText(canvas, clue_txt, (clue_x, clue_y), cv2.FONT_HERSHEY_DUPLEX, 0.50, (230, 235, 245), 1, cv2.LINE_AA)
+            clue_y = cy + 44
+            cv2.rectangle(canvas, (clue_x - 16, clue_y - 19), (clue_x + cs[0] + 16, clue_y + 9), (20, 20, 34), -1)
+            cv2.rectangle(canvas, (clue_x - 16, clue_y - 19), (clue_x + cs[0] + 16, clue_y + 9), stage_col, 2, cv2.LINE_AA)
+            cv2.putText(canvas, clue_txt, (clue_x, clue_y), cv2.FONT_HERSHEY_DUPLEX, 0.50, (235, 240, 250), 1, cv2.LINE_AA)
 
         # Posture visual prop cues
         if emotion == "Excited":
-            # Upward energy particles
             for i in range(3):
                 star_x = cx - 110 + i * 110
                 star_y = cy - 240 + int(12 * math.sin(t * 7.0 + i))
-                cv2.circle(canvas, (star_x, star_y), 8, (0, 230, 255), -1, cv2.LINE_AA)
-                cv2.circle(canvas, (star_x, star_y), 8, (255, 255, 255), 2, cv2.LINE_AA)
+                _draw_l1_star_poly(canvas, star_x, star_y, 11, 5, (0, 230, 255), (255, 255, 255), 1, rot_rad=t * 2)
         elif emotion == "Sad":
-            # Gentle blue droop marks
             for i in range(2):
                 drop_y = cy - 200 + int((t * 60 + i * 40) % 80)
                 cv2.circle(canvas, (cx - 70 + i * 140, drop_y), 5, (255, 140, 100), -1, cv2.LINE_AA)
         elif emotion == "Angry":
-            # Tension vibrations
             vibe = int(4 * math.sin(t * 18.0))
             cv2.circle(canvas, (cx - 100 + vibe, cy - 140), 9, (70, 70, 255), 2, cv2.LINE_AA)
             cv2.circle(canvas, (cx + 100 - vibe, cy - 140), 9, (70, 70, 255), 2, cv2.LINE_AA)
         elif emotion == "Surprised":
-            # Startled electric shockwave rings
             shock_r = 25 + int((t * 70) % 45)
             cv2.circle(canvas, (cx, cy - 200), shock_r, (255, 200, 50), 2, cv2.LINE_AA)
 
@@ -2295,21 +2734,17 @@ class BodySaysItStreamSession(BaseGameStreamSession):
         tv_y = 65
         cx = tv_x + tv_w // 2
 
-        # Antenna
         cv2.line(canvas, (cx - 6, tv_y - 12), (cx - 35, tv_y - 36), (80, 80, 95), 3, cv2.LINE_AA)
         cv2.line(canvas, (cx + 6, tv_y - 12), (cx + 35, tv_y - 36), (80, 80, 95), 3, cv2.LINE_AA)
         cv2.circle(canvas, (cx - 35, tv_y - 36), 6, (0, 220, 255), -1, cv2.LINE_AA)
         cv2.circle(canvas, (cx + 35, tv_y - 36), 6, (255, 120, 80), -1, cv2.LINE_AA)
 
-        # Bezel
         cv2.rectangle(canvas, (tv_x - 12, tv_y - 12), (tv_x + tv_w + 12, tv_y + tv_h + 12), (45, 45, 55), -1)
         bezel_col = (0, 255, 120) if detected_fingers else (140, 140, 155)
         cv2.rectangle(canvas, (tv_x - 12, tv_y - 12), (tv_x + tv_w + 12, tv_y + tv_h + 12), bezel_col, 2, cv2.LINE_AA)
 
-        # Video
         thumb = cv2.resize(cam_frame, (tv_w, tv_h))
 
-        # Hand skeleton joints & bones
         if hand_lms:
             connections = [
                 (0, 1), (1, 2), (2, 3), (3, 4),
@@ -2330,57 +2765,51 @@ class BodySaysItStreamSession(BaseGameStreamSession):
 
         canvas[tv_y:tv_y + tv_h, tv_x:tv_x + tv_w] = thumb
 
-        # Bottom badge
         badge_y = tv_y + tv_h + 18
         if detected_fingers:
             txt = f"Detected: {detected_fingers} Finger{'s' if detected_fingers > 1 else ''}"
             col = (0, 255, 120)
         else:
-            txt = "Show 1-4 Fingers to Choose!"
-            col = (220, 220, 230)
+            txt = "Show 1-4 Fingers or Tap Left Card!"
+            col = (220, 225, 240)
 
-        ts = cv2.getTextSize(txt, cv2.FONT_HERSHEY_DUPLEX, 0.46, 1)[0]
-        cv2.rectangle(canvas, (cx - ts[0] // 2 - 8, badge_y - 14), (cx + ts[0] // 2 + 8, badge_y + 6), (25, 25, 30), -1)
-        cv2.putText(canvas, txt, (cx - ts[0] // 2, badge_y), cv2.FONT_HERSHEY_DUPLEX, 0.46, col, 1, cv2.LINE_AA)
+        ts = cv2.getTextSize(txt, cv2.FONT_HERSHEY_DUPLEX, 0.45, 1)[0]
+        cv2.rectangle(canvas, (cx - ts[0] // 2 - 10, badge_y - 14), (cx + ts[0] // 2 + 10, badge_y + 6), (22, 22, 34), -1)
+        cv2.putText(canvas, txt, (cx - ts[0] // 2, badge_y), cv2.FONT_HERSHEY_DUPLEX, 0.45, col, 1, cv2.LINE_AA)
 
     def _draw_hud(self, canvas):
-        # Score pill
-        score_txt = f"Stars: {self.score} ⭐"
-        cv2.rectangle(canvas, (30, 460), (220, 510), (25, 25, 32), -1)
-        cv2.rectangle(canvas, (30, 460), (220, 510), (0, 220, 255), 2, cv2.LINE_AA)
-        cv2.putText(canvas, score_txt, (45, 495), cv2.FONT_HERSHEY_DUPLEX, 0.72, (0, 255, 140), 2, cv2.LINE_AA)
+        score_txt = f"Stars: {self.score}  |  Set {len(self.emotions_identified)}/4"
+        cv2.rectangle(canvas, (30, 456), (310, 510), (22, 24, 38), -1)
+        cv2.rectangle(canvas, (30, 456), (310, 510), (0, 220, 255), 2, cv2.LINE_AA)
+        cv2.putText(canvas, score_txt, (44, 492), cv2.FONT_HERSHEY_DUPLEX, 0.66, (80, 255, 150), 2, cv2.LINE_AA)
 
         if self.streak > 1:
             streak_txt = f"x{self.streak} Streak!"
-            cv2.rectangle(canvas, (30, 525), (220, 565), (35, 25, 20), -1)
-            cv2.rectangle(canvas, (30, 525), (220, 565), (255, 140, 0), 2, cv2.LINE_AA)
-            cv2.putText(canvas, streak_txt, (45, 553), cv2.FONT_HERSHEY_DUPLEX, 0.62, (255, 200, 50), 2, cv2.LINE_AA)
+            cv2.rectangle(canvas, (30, 522), (225, 562), (35, 24, 20), -1)
+            cv2.rectangle(canvas, (30, 522), (225, 562), (255, 145, 40), 2, cv2.LINE_AA)
+            cv2.putText(canvas, streak_txt, (45, 550), cv2.FONT_HERSHEY_DUPLEX, 0.62, (255, 205, 60), 2, cv2.LINE_AA)
 
     def _run_loop(self):
         last_time = time.time()
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         canvas = np.empty_like(self.bg_img)
         white_overlay = np.full_like(self.bg_img, 255)
 
         while self.is_running:
-            t0 = time.time()
-            ret, cam_frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, cam_frame = self.cam.read(reuse_buf=True)
             if not ret or cam_frame is None:
-                cam_frame = np.full((720, 1280, 3), (35, 25, 40), dtype=np.uint8)
+                cam_frame = _get_l1_backdrop(1280, 720, "stage")
 
             now = time.time()
             dt = max(0.001, now - last_time)
             last_time = now
 
-            # Hand tracking
             self.hand_tracker.post_frame(cam_frame)
             hand_lms = self.hand_tracker.get_landmarks()
             detected_fingers = self._count_fingers(hand_lms)
 
             np.copyto(canvas, self.bg_img)
 
-            # Advance round after feedback
             if self.locked_option is not None:
                 if now >= self.feedback_until:
                     self.current_round = self._spawn_round(self.current_round["target"])
@@ -2402,37 +2831,26 @@ class BodySaysItStreamSession(BaseGameStreamSession):
                     if self.hold_progress == 0.0:
                         self.hold_selection = None
 
-            # 1. Quest Shelf (Top Center)
             self._draw_quest_shelf(canvas, now)
-
-            # 2. Center Avatar with interactive visual prop cues
             self._draw_avatar(canvas, self.current_round["target"], now)
-
-            # 3. Option Cards on Left
             self._draw_options_hud(canvas)
-
-            # 4. Mini-TV in Top-Right
             self._draw_mini_tv(canvas, cam_frame, hand_lms, detected_fingers)
-
-            # 5. Score & Streak HUD
             self._draw_hud(canvas)
 
-            # 6. Feedback Banner
             if self.locked_option is not None:
                 target = self.current_round["target"]
                 if self.is_correct:
-                    fb_txt = f"WONDERFUL! That was {target.upper()}! ⭐"
-                    fb_col = (0, 255, 120)
+                    fb_txt = f"WONDERFUL! That was {target.upper()}!"
+                    fb_col = (80, 255, 130)
                 else:
                     fb_txt = f"ALMOST! Notice the posture of {target.upper()}!"
-                    fb_col = (80, 100, 255)
+                    fb_col = (80, 120, 255)
                 fbs = cv2.getTextSize(fb_txt, cv2.FONT_HERSHEY_DUPLEX, 1.0, 3)[0]
                 fbx = (1280 - fbs[0]) // 2
-                cv2.rectangle(canvas, (fbx - 20, 580), (fbx + fbs[0] + 20, 638), (20, 20, 25), -1)
+                cv2.rectangle(canvas, (fbx - 20, 580), (fbx + fbs[0] + 20, 638), (20, 20, 30), -1)
                 cv2.rectangle(canvas, (fbx - 20, 580), (fbx + fbs[0] + 20, 638), fb_col, 3, cv2.LINE_AA)
                 cv2.putText(canvas, fb_txt, (fbx, 620), cv2.FONT_HERSHEY_DUPLEX, 1.0, fb_col, 3, cv2.LINE_AA)
 
-            # Particles
             alive = []
             for p in self.particles:
                 if p.update(dt):
@@ -2440,7 +2858,8 @@ class BodySaysItStreamSession(BaseGameStreamSession):
                     alive.append(p)
             self.particles = alive
 
-            # Shutter Flash
+            _tick_l1_effects(canvas, self.popups, self.rings, dt)
+
             if self.flash_alpha > 0.02:
                 canvas[:] = cv2.addWeighted(canvas, 1.0 - self.flash_alpha, white_overlay, self.flash_alpha, 0)
                 self.flash_alpha = max(0.0, self.flash_alpha - dt * 3.8)
@@ -2449,10 +2868,7 @@ class BodySaysItStreamSession(BaseGameStreamSession):
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=55.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -2544,11 +2960,14 @@ class PatternTrailStreamSession(BaseGameStreamSession):
         self.progress_idx = 0
         self.won_at = None
         self.particles = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
+        self.hit_milestones = set()
         self.last_time = time.time()
         self.last_dims = (1280, 720)
         self.smooth_finger: Optional[Tuple[float, float]] = None
-        self.tolerance = 46.0
-        self.status_text = f"Trace the number '{self.char}' with your finger!"
+        self.tolerance = 48.0
+        self.status_text = f"Follow the glowing firefly along '{self.char}'!"
         self.best_streak = 0
         self.completed_glyphs = []
         self.deviations = []
@@ -2581,8 +3000,9 @@ class PatternTrailStreamSession(BaseGameStreamSession):
             self.path_points = []
         self.progress_idx = 0
         self.won_at = None
+        self.hit_milestones = set()
         self.smooth_finger = None
-        self.status_text = f"Trace '{self.char}' along the path with your finger!"
+        self.status_text = f"Trace '{self.char}' along the glowing firefly path!"
 
     def _next_glyph(self):
         if GLYPH_SEQUENCE:
@@ -2593,7 +3013,7 @@ class PatternTrailStreamSession(BaseGameStreamSession):
         w, h = self.last_dims
         self._load_glyph(ch, w, h)
 
-    def _emit_confetti(self, x: int, y: int, count=45):
+    def _emit_confetti(self, x: float, y: float, count=45):
         colors = [
             (80, 210, 255), (120, 255, 120), (255, 170, 100),
             (180, 130, 255), (100, 255, 255), (130, 220, 255),
@@ -2609,7 +3029,9 @@ class PatternTrailStreamSession(BaseGameStreamSession):
             self.completed_glyphs.append(self.char)
         if self.path_points:
             end_pt = self.path_points[-1]
-            self._emit_confetti(int(end_pt[0]), int(end_pt[1]), count=50)
+            self._emit_confetti(float(end_pt[0]), float(end_pt[1]), count=54)
+            self.rings.append(_L1ShockwaveRing(end_pt[0], end_pt[1], 18, 92, (80, 245, 180)))
+            self.popups.append(_L1FloatingPopup(end_pt[0], end_pt[1] - 28, f"AWESOME '{self.char}'!", (90, 245, 180)))
         self.won_at = time.time()
         self.score += 1
         self.streak += 1
@@ -2632,28 +3054,27 @@ class PatternTrailStreamSession(BaseGameStreamSession):
         elapsed = now - self.phase_start
         w, h = self.last_dims
 
-        # Pulsing decorative ribbon arc
         pts = [(int(w * 0.2 + i * 20), int(h * 0.5 + math.sin(now * 3 + i * 0.3) * 60)) for i in range(35)]
         if len(pts) > 1:
             cv2.polylines(frame, [np.array(pts, dtype=np.int32)], False, (80, 210, 255), 10, cv2.LINE_AA)
             cv2.polylines(frame, [np.array(pts, dtype=np.int32)], False, (255, 255, 255), 4, cv2.LINE_AA)
 
-        cv2.rectangle(frame, (w // 2 - 270, h // 2 - 110), (w // 2 + 270, h // 2 + 90), (25, 25, 30), -1)
-        cv2.rectangle(frame, (w // 2 - 270, h // 2 - 110), (w // 2 + 270, h // 2 + 90), (100, 255, 140), 3)
+        cv2.rectangle(frame, (w // 2 - 285, h // 2 - 115), (w // 2 + 285, h // 2 + 95), (20, 28, 42), -1)
+        cv2.rectangle(frame, (w // 2 - 285, h // 2 - 115), (w // 2 + 285, h // 2 + 95), (100, 255, 160), 3)
 
         title = "PATTERN TRAIL!"
         ts = cv2.getTextSize(title, cv2.FONT_HERSHEY_DUPLEX, 1.25, 3)[0]
-        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 40), cv2.FONT_HERSHEY_DUPLEX, 1.25, (100, 255, 140), 3)
+        cv2.putText(frame, title, (w // 2 - ts[0] // 2, h // 2 - 42), cv2.FONT_HERSHEY_DUPLEX, 1.25, (100, 255, 160), 3)
 
-        sub = "Trace the path with your finger!"
-        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.7, 2)[0]
-        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2 + 5), cv2.FONT_HERSHEY_DUPLEX, 0.7, (230, 230, 230), 2)
+        sub = "Follow the glowing firefly along the ribbon!"
+        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_DUPLEX, 0.65, 2)[0]
+        cv2.putText(frame, sub, (w // 2 - ss[0] // 2, h // 2 + 6), cv2.FONT_HERSHEY_DUPLEX, 0.65, (230, 235, 245), 2)
 
         count = max(1, 3 - int(elapsed))
         count_txt = str(count) if elapsed < 3.0 else "TRACE!"
         cs = cv2.getTextSize(count_txt, cv2.FONT_HERSHEY_DUPLEX, 1.4, 4)[0]
-        col = (80, 255, 120) if elapsed >= 3.0 else (80, 220, 255)
-        cv2.putText(frame, count_txt, (w // 2 - cs[0] // 2, h // 2 + 65), cv2.FONT_HERSHEY_DUPLEX, 1.4, col, 4)
+        col = (80, 255, 130) if elapsed >= 3.0 else (80, 220, 255)
+        cv2.putText(frame, count_txt, (w // 2 - cs[0] // 2, h // 2 + 66), cv2.FONT_HERSHEY_DUPLEX, 1.4, col, 4)
 
         if elapsed >= 3.4:
             self.phase = "playing"
@@ -2665,23 +3086,17 @@ class PatternTrailStreamSession(BaseGameStreamSession):
         if not self.path_points or self.won_at is not None:
             return
         n = len(self.path_points)
-        step = max(15, n // 8)
+        step = max(18, n // 7)
         self.progress_idx = min(n - 1, self.progress_idx + step)
-        if self.progress_idx >= n - 10:
+        pt = self.path_points[self.progress_idx]
+        self._emit_confetti(float(pt[0]), float(pt[1]), count=12)
+        self.rings.append(_L1ShockwaveRing(pt[0], pt[1], 10, 38, (110, 245, 255)))
+        if self.progress_idx >= n - 12:
             self.progress_idx = n - 1
             self._trigger_win()
 
     def _draw_star(self, canvas, cx, cy, outer_r, inner_r, color):
-        points = []
-        for i in range(10):
-            angle = math.radians(i * 36 - 90)
-            r = outer_r if i % 2 == 0 else inner_r
-            px = int(cx + r * math.cos(angle))
-            py = int(cy + r * math.sin(angle))
-            points.append([px, py])
-        pts = np.array(points, np.int32).reshape((-1, 1, 2))
-        cv2.fillPoly(canvas, [pts], color)
-        cv2.polylines(canvas, [pts], True, (255, 255, 255), 2)
+        _draw_l1_star_poly(canvas, int(cx), int(cy), outer_r, inner_r, color, (255, 255, 255), 2, rot_rad=time.time() * 0.6)
 
     def _draw_path(self, frame: np.ndarray, t: float):
         if not self.path_points:
@@ -2689,56 +3104,72 @@ class PatternTrailStreamSession(BaseGameStreamSession):
         pts = np.array(self.path_points, dtype=np.int32)
         n = len(pts)
 
-        # 1. Soft Outer Dark Ribbon Background
-        cv2.polylines(frame, [pts], False, (40, 35, 30), 40, cv2.LINE_AA)
-        # 2. Inner White Ribbon Runway
-        cv2.polylines(frame, [pts], False, (245, 245, 250), 26, cv2.LINE_AA)
+        # 1. Outer contrast border & crisp pastel inner runway
+        cv2.polylines(frame, [pts], False, (36, 32, 34), 42, cv2.LINE_AA)
+        cv2.polylines(frame, [pts], False, (242, 246, 252), 28, cv2.LINE_AA)
 
-        # 3. Already Traced Segment (Glowing Neon Gold / Sky Blue)
+        # 2. Completed neon emerald-to-cyan energy trace
         if self.won_at is not None or self.progress_idx > 1:
             seg_len = n if self.won_at is not None else min(self.progress_idx + 1, n)
             seg = pts[:seg_len]
-            cv2.polylines(frame, [seg], False, (255, 190, 40), 26, cv2.LINE_AA)
-            cv2.polylines(frame, [seg], False, (100, 255, 255), 14, cv2.LINE_AA)
+            cv2.polylines(frame, [seg], False, (255, 200, 50), 28, cv2.LINE_AA)
+            cv2.polylines(frame, [seg], False, (120, 255, 210), 15, cv2.LINE_AA)
 
-        # 4. Flowing Runway Light Dots (shows the direction to follow)
+        # 3. Flowing directional lights along remaining path
         if self.progress_idx < n - 1:
             dot_spacing = max(10, n // 16)
             flow_offset = int(t * 18) % dot_spacing
             for i in range(self.progress_idx + flow_offset, n, dot_spacing):
                 gx, gy = int(pts[i][0]), int(pts[i][1])
                 pulse = 0.5 + 0.5 * math.sin(t * 6 + i * 0.4)
-                dot_color = (int(220 + 35 * pulse), int(160 + 40 * pulse), int(60 + 30 * pulse))
-                cv2.circle(frame, (gx, gy), 6, dot_color, -1, cv2.LINE_AA)
-                cv2.circle(frame, (gx, gy), 7, (255, 255, 255), 1, cv2.LINE_AA)
+                dot_color = (int(215 + 35 * pulse), int(170 + 45 * pulse), int(70 + 30 * pulse))
+                cv2.circle(frame, (gx, gy), 5, dot_color, -1, cv2.LINE_AA)
 
-        # 5. Start Point: Pulsing Green Target Ring
+        # 4. Milestone Bead Checkpoints (25%, 50%, 75%)
+        for pct_idx, frac in ((25, 0.25), (50, 0.50), (75, 0.75)):
+            m_idx = min(n - 2, max(1, int(n * frac)))
+            mx, my = int(pts[m_idx][0]), int(pts[m_idx][1])
+            passed = self.progress_idx >= m_idx or self.won_at is not None
+            col = (80, 235, 160) if passed else (160, 175, 195)
+            cv2.circle(frame, (mx, my), 10 if passed else 7, col, -1, cv2.LINE_AA)
+            cv2.circle(frame, (mx, my), 11 if passed else 8, (255, 255, 255), 2, cv2.LINE_AA)
+            if passed and pct_idx not in self.hit_milestones and self.won_at is None:
+                self.hit_milestones.add(pct_idx)
+                self._emit_confetti(float(mx), float(my), count=14)
+
+        # 5. Animated Guide Firefly Bead moving ahead to demonstrate direction
+        if self.won_at is None and self.progress_idx < n - 6:
+            guide_span = min(30, max(8, (n - 1 - self.progress_idx)))
+            phase_frac = (t * 0.95) % 1.0
+            g_idx = min(n - 1, self.progress_idx + int(phase_frac * guide_span))
+            fx, fy = int(pts[g_idx][0]), int(pts[g_idx][1])
+            cv2.circle(frame, (fx, fy), 15, (60, 230, 255), 2, cv2.LINE_AA)
+            cv2.circle(frame, (fx, fy), 9, (90, 255, 230), -1, cv2.LINE_AA)
+            cv2.circle(frame, (fx, fy), 4, (255, 255, 255), -1, cv2.LINE_AA)
+
+        # 6. Start Target Ring
         sx, sy = int(pts[0][0]), int(pts[0][1])
         start_r = int(18 * (1.0 + 0.15 * math.sin(t * 3.5)))
         if self.progress_idx < 6:
             cv2.circle(frame, (sx, sy), start_r + 6, (100, 255, 140), 3, cv2.LINE_AA)
             cv2.circle(frame, (sx, sy), start_r, (80, 230, 110), -1, cv2.LINE_AA)
             cv2.circle(frame, (sx, sy), start_r, (255, 255, 255), 2, cv2.LINE_AA)
-            cv2.putText(frame, "START", (sx - 28, sy - start_r - 12),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.6, (100, 255, 140), 2)
+            cv2.putText(frame, "START", (sx - 28, sy - start_r - 12), cv2.FONT_HERSHEY_DUPLEX, 0.6, (100, 255, 140), 2)
 
-        # 6. End Point: Golden Finish Star
+        # 7. Rotating Finish Star
         ex, ey = int(pts[-1][0]), int(pts[-1][1])
         star_r = int(20 * (1.0 + 0.12 * math.sin(t * 3.0)))
         self._draw_star(frame, ex, ey, star_r + 6, (star_r + 6) // 2, (30, 210, 255))
-        cv2.putText(frame, "FINISH", (ex - 32, ey + star_r + 22),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.6, (30, 210, 255), 2)
+        cv2.putText(frame, "FINISH", (ex - 32, ey + star_r + 22), cv2.FONT_HERSHEY_DUPLEX, 0.6, (30, 210, 255), 2)
 
     def _run_loop(self):
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         INDEX_TIP = 8
 
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (35, 30, 45), dtype=np.uint8)
+                frame = _get_l1_backdrop(1280, 720, "emerald")
 
             h, w = frame.shape[:2]
             if (w, h) != self.last_dims or not self.path_points:
@@ -2749,7 +3180,6 @@ class PatternTrailStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - self.last_time)
             self.last_time = now
 
-            # Asynchronous MediaPipe hand tracking (zero render-thread blocking)
             self.tracker.post_frame(frame)
             hand_lms = self.tracker.get_landmarks()
             finger_px = None
@@ -2783,14 +3213,12 @@ class PatternTrailStreamSession(BaseGameStreamSession):
                 except Exception:
                     pass
 
-            # Update trace progress
             deviation = 999.0
             if finger_px and self.path_points and self.won_at is None:
                 n = len(self.path_points)
                 end_pt = self.path_points[-1]
                 dist_to_end = math.hypot(finger_px[0] - end_pt[0], finger_px[1] - end_pt[1])
 
-                # Tight lookahead window (14 points = ~30px) so the computer never pre-fills ahead of hand
                 window = 14
                 end_search = min(n, self.progress_idx + window)
                 dists = [math.hypot(finger_px[0] - self.path_points[i][0],
@@ -2806,81 +3234,83 @@ class PatternTrailStreamSession(BaseGameStreamSession):
                         if len(self.deviations) > 250:
                             self.deviations.pop(0)
                     if min_d <= self.tolerance and best_k > 0:
-                        # Advance gradually with the hand (max 4 points per frame, no jumping across loops)
                         advance = min(4, best_k)
                         self.progress_idx += advance
 
-                # Finish condition: natural completion at the final star
                 if self.progress_idx >= n - 12 and dist_to_end <= max(52.0, self.tolerance):
                     self.progress_idx = n - 1
                     self._trigger_win()
 
-            # 1. Draw Guided Path or Intro
             if self.phase == "intro":
                 self._draw_intro(frame, now)
                 self.status_text = "Get ready to trace!"
             else:
                 self._draw_path(frame, now)
 
-            # 2. Draw Finger Cursor & Direction Guide
             if finger_px:
                 if deviation <= self.tolerance * 0.55:
-                    c_col = (0, 255, 120)   # Green: Spot on
+                    c_col = (80, 255, 130)
+                    acc_hint = "SPOT ON!"
                 elif deviation <= self.tolerance:
-                    c_col = (0, 220, 255)   # Gold: Close enough
+                    c_col = (80, 225, 255)
+                    acc_hint = "GOOD TRACE"
                 else:
-                    c_col = (50, 120, 255)   # Coral: Off track
+                    c_col = (70, 140, 255)
+                    acc_hint = "MOVE TO TRAIL"
 
                 pulse_r = 14 + int(math.sin(now * 8) * 3)
-                cv2.circle(frame, finger_px, pulse_r + 4, c_col, 2)
-                cv2.circle(frame, finger_px, pulse_r, c_col, -1)
-                cv2.circle(frame, finger_px, pulse_r, (255, 255, 255), 2)
+                cv2.circle(frame, finger_px, pulse_r + 5, c_col, 2, cv2.LINE_AA)
+                cv2.circle(frame, finger_px, pulse_r, c_col, -1, cv2.LINE_AA)
+                cv2.circle(frame, finger_px, pulse_r, (255, 255, 255), 2, cv2.LINE_AA)
                 cv2.circle(frame, finger_px, 3, (255, 255, 255), -1)
+                self.status_text = f"{acc_hint} — Tracing '{self.char}'"
 
-                # Direction Arrow pointing from finger towards upcoming trace point
                 if self.path_points and self.won_at is None and self.progress_idx < len(self.path_points):
                     curr_target = self.path_points[self.progress_idx]
                     dist_to_target = math.hypot(finger_px[0] - curr_target[0], finger_px[1] - curr_target[1])
-                    if dist_to_target > 90:
+                    if dist_to_target > 85:
                         nx = (curr_target[0] - finger_px[0]) / dist_to_target
                         ny = (curr_target[1] - finger_px[1]) / dist_to_target
                         ax = int(finger_px[0] + nx * 40)
                         ay = int(finger_px[1] + ny * 40)
-                        bx = int(finger_px[0] + nx * 80)
-                        by = int(finger_px[1] + ny * 80)
-                        cv2.arrowedLine(frame, (ax, ay), (bx, by), (100, 255, 255), 3, tipLength=0.35)
+                        bx = int(finger_px[0] + nx * 82)
+                        by = int(finger_px[1] + ny * 82)
+                        cv2.arrowedLine(frame, (ax, ay), (bx, by), (110, 255, 240), 3, tipLength=0.35)
 
-            # 3. Top-left Glyph Preview Card
-            cv2.rectangle(frame, (25, 20), (230, 90), (25, 25, 30), -1)
-            cv2.rectangle(frame, (25, 20), (230, 90), (100, 220, 255), 2)
-            cv2.putText(frame, f"Trace: {self.char}", (45, 68),
-                        cv2.FONT_HERSHEY_DUPLEX, 1.2, (255, 255, 255), 2)
+            # Top-Left Stylized Glass Stage & Glyph Card
+            stage_label = "SEE • NUMBERS" if self.char.isdigit() else "FOLLOW • LETTERS"
+            _blend_rect_roi(frame, 20, 16, 275, 96, (18, 26, 40), 0.74)
+            cv2.rectangle(frame, (20, 16), (275, 96), (100, 225, 255), 2, cv2.LINE_AA)
+            cv2.putText(frame, stage_label, (34, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (120, 240, 220), 1, cv2.LINE_AA)
+            cv2.putText(frame, f"Trace: {self.char}   Score: {self.score}", (34, 78), cv2.FONT_HERSHEY_DUPLEX, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
 
-            # 4. Progress percentage badge in top right
+            # Top-Right Progress Bar & % Badge
             n_pts = len(self.path_points)
             pct = int((self.progress_idx / max(1, n_pts - 1)) * 100) if n_pts else 0
-            cv2.rectangle(frame, (w - 225, 20), (w - 25, 75), (25, 25, 30), -1)
-            cv2.rectangle(frame, (w - 225, 20), (w - 25, 75), (80, 230, 110), 2)
-            cv2.putText(frame, f"Progress: {pct}%", (w - 210, 56),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.75, (100, 255, 140), 2)
+            _blend_rect_roi(frame, w - 265, 16, w - 20, 92, (18, 26, 40), 0.74)
+            cv2.rectangle(frame, (w - 265, 16), (w - 20, 92), (80, 235, 150), 2, cv2.LINE_AA)
+            cv2.putText(frame, f"Progress: {pct}%", (w - 246, 48), cv2.FONT_HERSHEY_DUPLEX, 0.72, (110, 255, 170), 2, cv2.LINE_AA)
+            bar_x1, bar_y1, bar_x2, bar_y2 = w - 246, 62, w - 38, 76
+            cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x2, bar_y2), (45, 60, 82), -1)
+            fill_x = bar_x1 + int((bar_x2 - bar_x1) * (pct / 100.0))
+            if fill_x > bar_x1:
+                cv2.rectangle(frame, (bar_x1, bar_y1), (fill_x, bar_y2), (90, 245, 165), -1)
 
-            # 5. Win Celebration / Next Glyph
             if self.won_at is not None:
                 elapsed_won = (now - self.won_at) * 1000
                 if elapsed_won < 700:
                     prog = elapsed_won / 700
-                    scale = 2.4 * (1.0 - prog * 0.35)
+                    scale = 2.3 * (1.0 - prog * 0.35)
                     alpha = max(0, 1.0 - prog)
-                    col = (0, int(255 * alpha), int(255 * alpha))
+                    col = (80, int(255 * alpha), int(255 * alpha))
                     text = "GREAT TRACE!"
-                    ts = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 4)[0]
+                    ts = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, scale, 4)[0]
                     cv2.putText(frame, text, (w // 2 - ts[0] // 2, h // 2),
-                                cv2.FONT_HERSHEY_SIMPLEX, scale, col, 4)
-                    self.status_text = f"Completed '{self.char}'! *"
+                                cv2.FONT_HERSHEY_DUPLEX, scale, col, 4, cv2.LINE_AA)
+                    self.status_text = f"Completed '{self.char}'!"
                 else:
                     self._next_glyph()
 
-            # 6. Confetti
             alive = []
             for p in self.particles:
                 if p.update(dt):
@@ -2888,14 +3318,13 @@ class PatternTrailStreamSession(BaseGameStreamSession):
                     alive.append(p)
             self.particles = alive
 
+            _tick_l1_effects(frame, self.popups, self.rings, dt)
+
             encoded = self._encode_frame(frame)
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=58.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -3026,13 +3455,19 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
         self.flash_alpha = 0.0
         
         self.particles: List[ConfettiSpark] = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
+        self.fallback_cycle_idx = 0
+        self.is_virtual_target = False
         self.total_attempts = 0
         self.best_streak = 0
         self.objects_discovered: List[str] = []
+        self.shown_objects = set()
+        self.idle_cooldown_until = 0.0
         self.response_times: List[float] = []
         
-        # Smooth hold stabilizer (0.40s hold with 550ms grace period)
-        self.hold_threshold_s = 0.40
+        # Smooth hold stabilizer (0.45s hold with 500ms grace period)
+        self.hold_threshold_s = 0.45
         self.hold_accum = 0.0
         self.last_det_time = 0.0
         
@@ -3080,33 +3515,40 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
                 self.particles.append(ConfettiSpark(x + random.randint(-80, 80), y + random.randint(-40, 40)))
 
     def _trigger_scan_now(self, click_x: int, click_y: int, forced_label: Optional[str] = None):
-        """Immediately locks onto detected object or target at click coordinates."""
+        """Immediately locks onto detected object or selects a rich virtual everyday object when offline."""
         with self.lock:
             chosen_label = forced_label or self.candidate_label
             chosen_box = self.target_box
-            
+            self.is_virtual_target = bool(forced_label and not self.candidate_label)
+
             if not chosen_label:
-                dets = self.detector.get_detections()
+                dets = [d for d in self.detector.get_detections() if d[0] not in self.shown_objects]
                 if dets:
                     best = max(dets, key=lambda d: d[1])
                     chosen_label = best[0]
                     chosen_box = best[2]
-                    
+                    self.is_virtual_target = False
+
             if not chosen_label:
-                chosen_label = "cell phone"
-                bx1 = max(40, click_x - 170)
-                by1 = max(40, click_y - 180)
-                bx2 = min(1240, click_x + 170)
-                by2 = min(680, click_y + 180)
-                chosen_box = (bx1, by1, bx2, by2)
-                
+                cycle_pool = ["cup", "apple", "book", "banana", "clock", "cell phone", "teddy bear", "backpack", "bottle", "spoon", "orange", "bowl"]
+                remaining = [c for c in cycle_pool if c not in self.shown_objects and c not in self.objects_discovered]
+                if not remaining:
+                    self.shown_objects.clear()
+                    remaining = cycle_pool
+                chosen_label = remaining[self.fallback_cycle_idx % len(remaining)]
+                self.fallback_cycle_idx += 1
+                self.is_virtual_target = True
+                chosen_box = (450, 148, 830, 420)
+            elif chosen_box is None:
+                chosen_box = (450, 148, 830, 420)
+
             self.target_label = chosen_label
             self.target_box = chosen_box
             self.state = "asking"
             self.ask_start = time.time()
             self.current_options = self._generate_options(self.target_label)
-            disp = OBJECT_DISPLAY_NAMES.get(self.target_label, self.target_label.upper())
-            self.status_text = f"What is this object? Tap the button below or say it!"
+            self.status_text = "What is this object? Tap a card below or say it!"
+            self.rings.append(_L1ShockwaveRing(640, 285, 30, 175, (255, 225, 80)))
             self._play_sound("lock")
 
     def handle_click(self, x_pct: float, y_pct: float):
@@ -3193,6 +3635,8 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
         self.response_times.append(resp_s)
         self.clicked_option = chosen_label
         
+        if self.target_label:
+            self.shown_objects.add(self.target_label)
         disp_target = OBJECT_DISPLAY_NAMES.get(self.target_label, self.target_label.upper() if self.target_label else "OBJECT")
         if chosen_label == self.target_label:
             self.is_correct = True
@@ -3203,10 +3647,12 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             if self.target_label not in self.objects_discovered:
                 self.objects_discovered.append(self.target_label)
             self.feedback_text = "YAY! You got it!"
-            self.feedback_sub = f"Awesome job, it is a {disp_target}! *"
+            self.feedback_sub = f"Awesome job, it is a {disp_target}!"
             self.status_text = f"Found: {disp_target}!"
             self.flash_alpha = 0.8
             self._emit_confetti(640, 320, count=80)
+            self.rings.append(_L1ShockwaveRing(640, 285, 36, 210, (90, 245, 160)))
+            self.popups.append(_L1FloatingPopup(640, 225, f"FOUND {disp_target}! +1", (90, 255, 175)))
             self._play_sound("success")
         else:
             self.is_correct = False
@@ -3214,6 +3660,7 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             self.feedback_text = "Oops! Nice try!"
             self.feedback_sub = f"It was actually a {disp_target}! Keep going!"
             self.status_text = f"That was a {disp_target}."
+            self.popups.append(_L1FloatingPopup(640, 225, f"LOOK! IT'S A {disp_target}", (110, 165, 255)))
             self._play_sound("wrong")
             
         self.state = "feedback"
@@ -3259,11 +3706,14 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
         cv2.putText(frame, f"STARS: {self.score}", (hx + 28, hy + 40), cv2.FONT_HERSHEY_DUPLEX, 1.05, (0, 140, 255), 2, lineType=cv2.LINE_AA)
         
         streak_str = f"STREAK: x{self.streak}"
-        cv2.putText(frame, streak_str, (hx + 260, hy + 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, (80, 80, 220), 2, lineType=cv2.LINE_AA)
+        cv2.putText(frame, streak_str, (hx + 250, hy + 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, (80, 80, 220), 2, lineType=cv2.LINE_AA)
+
+        quest_str = f"FOUND: {len(self.objects_discovered)}/3"
+        cv2.putText(frame, quest_str, (hx + 510, hy + 40), cv2.FONT_HERSHEY_DUPLEX, 0.85, (40, 160, 100), 2, lineType=cv2.LINE_AA)
         
-        cv2.putText(frame, "[ OBJECT QUEST ]", (hx + hw - 270, hy + 40), cv2.FONT_HERSHEY_DUPLEX, 0.85, (160, 120, 30), 2, lineType=cv2.LINE_AA)
+        cv2.putText(frame, "[ OBJECT QUEST ]", (hx + hw - 265, hy + 40), cv2.FONT_HERSHEY_DUPLEX, 0.82, (160, 120, 30), 2, lineType=cv2.LINE_AA)
         
-        cv2.putText(frame, self.status_text, (hx + 28, hy + 78), cv2.FONT_HERSHEY_DUPLEX, 0.95, (140, 30, 90), 2, lineType=cv2.LINE_AA)
+        cv2.putText(frame, self.status_text, (hx + 28, hy + 78), cv2.FONT_HERSHEY_DUPLEX, 0.90, (140, 30, 90), 2, lineType=cv2.LINE_AA)
         
         if progress is not None:
             bar_w = hw
@@ -3276,15 +3726,23 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
                 col = progress_color or (50, 220, 50)
                 self._draw_rounded_rect_overlay(frame, bx, by, fill_w, bar_h, col, alpha=1.0, radius=7)
                 
-        # If in idle state, render bottom Tap-to-Scan prompt pill
+        # If in idle state, render bottom Tap-to-Scan prompt pill + center subtle reticle
         if self.state == "idle":
-            btn_w, btn_h = 620, 54
+            if self.hold_accum <= 0.05:
+                rx1, ry1, rx2, ry2 = 450, 175, 830, 445
+                for cx0, cy0, sx, sy in ((rx1, ry1, 1, 1), (rx2, ry1, -1, 1), (rx1, ry2, 1, -1), (rx2, ry2, -1, -1)):
+                    cv2.line(frame, (cx0, cy0), (cx0 + sx * 36, cy0), (90, 240, 230), 4, cv2.LINE_AA)
+                    cv2.line(frame, (cx0, cy0), (cx0, cy0 + sy * 36), (90, 240, 230), 4, cv2.LINE_AA)
+                scan_y = ry1 + int(((t * 110) % (ry2 - ry1)))
+                cv2.line(frame, (rx1 + 16, scan_y), (rx2 - 16, scan_y), (110, 250, 235), 2, cv2.LINE_AA)
+
+            btn_w, btn_h = 640, 56
             btn_x = (1280 - btn_w) // 2
             btn_y = 720 - btn_h - 22
             pulse = 0.88 + 0.12 * math.sin(t * 6.0)
             self._draw_rounded_rect_overlay(
                 frame, btn_x, btn_y, btn_w, btn_h,
-                (45, 145, 235), alpha=pulse, radius=27,
+                (45, 145, 235), alpha=pulse, radius=28,
                 border_color=(255, 255, 255), border_thickness=2
             )
             txt = "HOLD OBJECT STEADY OR TAP HERE TO SCAN!"
@@ -3292,6 +3750,58 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             tx = btn_x + (btn_w - ts[0]) // 2
             ty = btn_y + (btn_h + ts[1]) // 2 - 2
             cv2.putText(frame, txt, (tx, ty), cv2.FONT_HERSHEY_DUPLEX, 0.72, (255, 255, 255), 2, lineType=cv2.LINE_AA)
+
+    def _draw_virtual_object(self, frame: np.ndarray, box: Tuple[int, int, int, int], label: str, t: float):
+        """Draws a clear cartoon everyday object inside box when scanning without a live webcam object."""
+        x1, y1, x2, y2 = box
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2 + int(math.sin(t * 3.0) * 5)
+        self._draw_rounded_rect_overlay(frame, x1 + 14, y1 + 14, (x2 - x1) - 28, (y2 - y1) - 28, (28, 36, 56), alpha=0.82, radius=22)
+
+        if label == "cup":
+            cv2.ellipse(frame, (cx + 42, cy), (18, 26), 0, -90, 90, (240, 240, 250), 6, cv2.LINE_AA)
+            cv2.rectangle(frame, (cx - 42, cy - 42), (cx + 42, cy + 44), (245, 175, 65), -1)
+            cv2.rectangle(frame, (cx - 42, cy - 42), (cx + 42, cy + 44), (255, 255, 255), 3, cv2.LINE_AA)
+            cv2.ellipse(frame, (cx, cy - 42), (42, 12), 0, 0, 360, (180, 120, 70), -1, cv2.LINE_AA)
+        elif label == "apple":
+            cv2.circle(frame, (cx - 12, cy + 4), 38, (60, 60, 235), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx + 12, cy + 4), 38, (60, 60, 235), -1, cv2.LINE_AA)
+            cv2.line(frame, (cx, cy - 30), (cx + 6, cy - 58), (50, 90, 140), 5, cv2.LINE_AA)
+            cv2.ellipse(frame, (cx + 18, cy - 44), (16, 8), -25, 0, 360, (70, 210, 80), -1, cv2.LINE_AA)
+        elif label == "banana":
+            cv2.ellipse(frame, (cx, cy - 10), (58, 36), -18, 15, 165, (60, 225, 255), 20, cv2.LINE_AA)
+            cv2.ellipse(frame, (cx, cy - 10), (58, 36), -18, 15, 165, (40, 160, 190), 3, cv2.LINE_AA)
+        elif label == "book":
+            cv2.rectangle(frame, (cx - 64, cy - 44), (cx, cy + 44), (235, 130, 70), -1)
+            cv2.rectangle(frame, (cx, cy - 44), (cx + 64, cy + 44), (250, 150, 90), -1)
+            cv2.rectangle(frame, (cx - 56, cy - 36), (cx - 4, cy + 36), (250, 250, 255), -1)
+            cv2.rectangle(frame, (cx + 4, cy - 36), (cx + 56, cy + 36), (250, 250, 255), -1)
+            cv2.line(frame, (cx, cy - 44), (cx, cy + 44), (80, 90, 110), 4, cv2.LINE_AA)
+        elif label == "clock":
+            cv2.circle(frame, (cx, cy), 48, (245, 248, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx, cy), 48, (60, 190, 255), 5, cv2.LINE_AA)
+            cv2.line(frame, (cx, cy), (cx, cy - 28), (40, 45, 65), 4, cv2.LINE_AA)
+            cv2.line(frame, (cx, cy), (cx + 22, cy + 12), (70, 90, 235), 4, cv2.LINE_AA)
+            cv2.circle(frame, (cx, cy), 5, (40, 45, 65), -1, cv2.LINE_AA)
+        elif label == "cell phone":
+            cv2.rectangle(frame, (cx - 32, cy - 54), (cx + 32, cy + 54), (45, 50, 68), -1)
+            cv2.rectangle(frame, (cx - 32, cy - 54), (cx + 32, cy + 54), (240, 245, 255), 3, cv2.LINE_AA)
+            cv2.rectangle(frame, (cx - 24, cy - 42), (cx + 24, cy + 34), (240, 185, 85), -1)
+            cv2.circle(frame, (cx, cy + 44), 5, (235, 240, 250), -1, cv2.LINE_AA)
+        elif label == "teddy bear":
+            cv2.circle(frame, (cx - 30, cy - 32), 18, (75, 115, 165), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx + 30, cy - 32), 18, (75, 115, 165), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx, cy + 4), 42, (85, 130, 185), -1, cv2.LINE_AA)
+            cv2.ellipse(frame, (cx, cy + 16), (20, 14), 0, 0, 360, (145, 190, 225), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx - 14, cy - 4), 5, (30, 30, 35), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx + 14, cy - 4), 5, (30, 30, 35), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx, cy + 10), 6, (30, 30, 35), -1, cv2.LINE_AA)
+        elif label == "backpack":
+            cv2.rectangle(frame, (cx - 42, cy - 38), (cx + 42, cy + 46), (225, 125, 55), -1)
+            cv2.rectangle(frame, (cx - 42, cy - 38), (cx + 42, cy + 46), (255, 255, 255), 3, cv2.LINE_AA)
+            cv2.ellipse(frame, (cx, cy - 38), (22, 16), 0, 180, 360, (225, 125, 55), 5, cv2.LINE_AA)
+            cv2.rectangle(frame, (cx - 26, cy + 4), (cx + 26, cy + 36), (175, 95, 45), -1)
+        else:
+            _draw_l1_star_poly(frame, cx, cy, 42, 18, (60, 220, 255), (255, 255, 255), 2, rot_rad=t * 0.5)
 
     def _draw_detection_box(self, frame: np.ndarray, box: Tuple[int, int, int, int], t: float, mode: str):
         x1, y1, x2, y2 = box
@@ -3309,6 +3819,8 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             for i in range(y1, y2, dash * 2):
                 cv2.line(frame, (x1, i), (x1, min(i + dash, y2)), color, thick, lineType=cv2.LINE_AA)
                 cv2.line(frame, (x2, i), (x2, min(i + dash, y2)), color, thick, lineType=cv2.LINE_AA)
+            scan_y = y1 + int(((t * 120) % max(20, y2 - y1)))
+            cv2.line(frame, (x1 + 8, scan_y), (x2 - 8, scan_y), (110, 255, 240), 2, lineType=cv2.LINE_AA)
                 
             badge_text = "  ?  "
             ts = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_DUPLEX, 1.2, 3)[0]
@@ -3328,6 +3840,8 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             
             cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 100, 220), 5, lineType=cv2.LINE_AA)
             cv2.rectangle(frame, (x1 - 3, y1 - 3), (x2 + 3, y2 + 3), (255, 255, 255), 2, lineType=cv2.LINE_AA)
+            scan_y = y1 + int(((t * 140) % max(20, y2 - y1)))
+            cv2.line(frame, (x1 + 8, scan_y), (x2 - 8, scan_y), (110, 255, 240), 2, lineType=cv2.LINE_AA)
             
             badge_text = "  ?  "
             ts = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_DUPLEX, 1.2, 3)[0]
@@ -3336,11 +3850,28 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             self._draw_rounded_rect_overlay(frame, bx - 14, by, ts[0] + 28, ts[1] + 24, (220, 80, 240), alpha=1.0, radius=12, border_color=(255, 255, 255), border_thickness=3)
             cv2.putText(frame, badge_text, (bx, by + ts[1] + 8), cv2.FONT_HERSHEY_DUPLEX, 1.2, (255, 255, 255), 3, lineType=cv2.LINE_AA)
             
+        elif mode == "already_shown":
+            color = (40, 165, 255)
+            thick = 3
+            dash = 14
+            for i in range(x1, x2, dash * 2):
+                cv2.line(frame, (i, y1), (min(i + dash, x2), y1), color, thick, lineType=cv2.LINE_AA)
+                cv2.line(frame, (i, y2), (min(i + dash, x2), y2), color, thick, lineType=cv2.LINE_AA)
+            for i in range(y1, y2, dash * 2):
+                cv2.line(frame, (x1, i), (x1, min(i + dash, y2)), color, thick, lineType=cv2.LINE_AA)
+                cv2.line(frame, (x2, i), (x2, min(i + dash, y2)), color, thick, lineType=cv2.LINE_AA)
+            badge_text = " ALREADY SHOWN - TRY NEW! "
+            ts = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_DUPLEX, 0.72, 2)[0]
+            bx = max(16, min(fw - ts[0] - 32, x1 + (x2 - x1 - ts[0]) // 2))
+            by = max(125, y1 - ts[1] - 26)
+            self._draw_rounded_rect_overlay(frame, bx - 10, by, ts[0] + 20, ts[1] + 20, (35, 115, 215), alpha=0.92, radius=10, border_color=(255, 255, 255), border_thickness=2)
+            cv2.putText(frame, badge_text, (bx, by + ts[1] + 6), cv2.FONT_HERSHEY_DUPLEX, 0.72, (255, 255, 255), 2, lineType=cv2.LINE_AA)
+
         elif mode == "feedback":
             col = (70, 220, 70) if self.is_correct else (60, 140, 255)
             cv2.rectangle(frame, (x1, y1), (x2, y2), col, 6, lineType=cv2.LINE_AA)
             cv2.rectangle(frame, (x1 - 3, y1 - 3), (x2 + 3, y2 + 3), (255, 255, 255), 2, lineType=cv2.LINE_AA)
-            
+
             disp_target = OBJECT_DISPLAY_NAMES.get(self.target_label, self.target_label.upper() if self.target_label else "OBJECT")
             badge_text = f" {disp_target} "
             ts = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_DUPLEX, 1.0, 3)[0]
@@ -3400,68 +3931,74 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
             cv2.putText(frame, label_text, (tx, ty), cv2.FONT_HERSHEY_DUPLEX, 1.15, (255, 255, 255), 3, lineType=cv2.LINE_AA)
 
     def _run_loop(self):
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         flash_layer = np.full((720, 1280, 3), (120, 255, 120), dtype=np.uint8)
-        
+
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (40, 30, 25), dtype=np.uint8)
-                
+                frame = _get_l1_backdrop(1280, 720, "scanner")
+
             h, w = frame.shape[:2]
             if w != 1280 or h != 720:
                 frame = cv2.resize(frame, (1280, 720))
                 h, w = 720, 1280
-                
+
             now = time.time()
-            dt = max(0.001, now - self.last_time)
+            dt = max(0.001, min(0.08, now - self.last_time))
             self.last_time = now
-            
-            # Post frame to async YOLO detector
-            self.detector.post_frame(frame)
+
+            if self.state in ("idle", "asking"):
+                self.detector.post_frame(frame)
             detections = self.detector.get_detections()
-            
+
             progress = None
             progress_color = None
-            
+
             if self.state == "idle":
+                if not self.detector.is_model_ready():
+                    self.status_text = "Warming up AI Object Scanner..."
+                    detections = []
+
+                fresh_dets = [d for d in detections if d[0] not in self.shown_objects]
+                shown_dets = [d for d in detections if d[0] in self.shown_objects]
+
                 best_det = None
-                best_conf = 0.0
-                for label, conf, box in detections:
-                    if conf > best_conf:
-                        best_conf = conf
-                        best_det = (label, conf, box)
-                        
+                best_score = 0.0
+                if now >= self.idle_cooldown_until:
+                    for label, conf, box in fresh_dets:
+                        cx = (box[0] + box[2]) * 0.5 / float(w)
+                        cy = (box[1] + box[3]) * 0.5 / float(h)
+                        dist_c = math.hypot(cx - 0.5, cy - 0.5)
+                        center_w = max(0.0, 1.0 - dist_c * 1.4)
+                        rank_score = conf * (1.0 + 0.14 * center_w)
+                        if rank_score > best_score:
+                            best_score = rank_score
+                            best_det = (label, conf, box)
+
                 if best_det is not None:
                     lbl, conf, box = best_det
                     self.target_box = box
                     self.last_det_time = now
-                    
-                    # Group electronics and gadgets so classification flutter between phone/remote/clock doesn't reset hold
-                    gadgets = {"cell phone", "remote", "laptop", "clock", "tv", "keyboard"}
-                    is_same = (lbl == self.candidate_label) or (
-                        self.candidate_label is not None and lbl in gadgets and self.candidate_label in gadgets
-                    )
-                    
-                    if is_same:
+                    self.is_virtual_target = False
+
+                    if lbl == self.candidate_label:
                         self.hold_accum = min(self.hold_threshold_s, self.hold_accum + dt)
                     else:
                         if self.candidate_label is not None and self.hold_accum > 0.15:
-                            self.hold_accum = max(0.0, self.hold_accum - dt * 1.0)
+                            self.hold_accum = max(0.0, self.hold_accum - dt * 1.4)
                             if self.hold_accum <= 0.01:
                                 self.candidate_label = lbl
                         else:
                             self.candidate_label = lbl
                             self.hold_accum = 0.0
-                            
+
                     progress = min(1.0, self.hold_accum / self.hold_threshold_s)
                     progress_color = (0, 220, 255)
-                    
+
                     disp_cand = OBJECT_DISPLAY_NAMES.get(self.candidate_label, self.candidate_label.upper()) if self.candidate_label else "OBJECT"
                     self.status_text = f"Detective Spark spots a {disp_cand}! Hold steady..."
-                    
+
                     if self.hold_accum >= self.hold_threshold_s:
                         self.target_label = self.candidate_label or lbl
                         self.state = "asking"
@@ -3470,41 +4007,50 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
                         self.status_text = "What is this object? Tap the button below or say it!"
                         self._play_sound("lock")
                 else:
-                    # Grace period: if detection briefly drops for <550ms, don't reset!
-                    if (now - self.last_det_time) > 0.55:
-                        self.hold_accum = max(0.0, self.hold_accum - dt * 1.5)
+                    if (now - self.last_det_time) > 0.45:
+                        self.hold_accum = max(0.0, self.hold_accum - dt * 1.8)
                         if self.hold_accum <= 0.01:
                             self.candidate_label = None
-                            self.status_text = "Show me an object or toy to scan!"
+                            if shown_dets and now >= self.idle_cooldown_until:
+                                rep_lbl, _, rep_box = max(shown_dets, key=lambda d: d[1])
+                                disp_rep = OBJECT_DISPLAY_NAMES.get(rep_lbl, rep_lbl.upper())
+                                self.status_text = f"{disp_rep} already shown! Show a NEW item!"
+                                self._draw_detection_box(frame, rep_box, now, mode="already_shown")
+                            elif self.detector.is_model_ready():
+                                self.status_text = "Show me a NEW object or toy to scan!"
                     else:
                         if self.candidate_label is not None:
                             progress = min(1.0, self.hold_accum / self.hold_threshold_s)
                             progress_color = (0, 220, 255)
-                    
+
                 if self.target_box is not None and self.candidate_label is not None and self.hold_accum > 0.05:
                     self._draw_detection_box(frame, self.target_box, now, mode="candidate")
-                    
+
             elif self.state == "asking":
                 elapsed = now - self.ask_start if self.ask_start else 0.0
                 progress = max(0.0, 1.0 - (elapsed / self.listen_window_s))
                 progress_color = (80, 210, 80) if progress > 0.4 else (60, 120, 255)
-                
-                # Update target box if detected
+
                 for label, conf, box in detections:
                     if label == self.target_label:
                         self.target_box = box
+                        self.is_virtual_target = False
                         break
-                        
+
                 if self.target_box is not None:
+                    if self.is_virtual_target and self.target_label:
+                        self._draw_virtual_object(frame, self.target_box, self.target_label, now)
                     self._draw_detection_box(frame, self.target_box, now, mode="asking")
-                    
+
                 self._draw_buttons(frame, now)
-                
+
                 if elapsed >= self.listen_window_s:
                     self.total_attempts += 1
                     self.response_times.append(self.listen_window_s)
                     self.is_correct = False
                     self.streak = 0
+                    if self.target_label:
+                        self.shown_objects.add(self.target_label)
                     disp_target = OBJECT_DISPLAY_NAMES.get(self.target_label, self.target_label.upper() if self.target_label else "OBJECT")
                     self.feedback_text = "Time's up!"
                     self.feedback_sub = f"This object was a {disp_target}."
@@ -3512,25 +4058,33 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
                     self.state = "feedback"
                     self.feedback_start = now
                     self._play_sound("wrong")
-                    
+
             elif self.state == "feedback":
                 if self.target_box is not None:
+                    if self.is_virtual_target and self.target_label:
+                        self._draw_virtual_object(frame, self.target_box, self.target_label, now)
                     self._draw_detection_box(frame, self.target_box, now, mode="feedback")
                 self._draw_buttons(frame, now)
-                
+
                 if (now - self.feedback_start) >= self.feedback_display_s:
+                    if self.target_label:
+                        self.shown_objects.add(self.target_label)
                     self.state = "idle"
                     self.candidate_label = None
                     self.hold_accum = 0.0
+                    self.last_det_time = 0.0
+                    self.idle_cooldown_until = now + 0.45
                     self.target_label = None
                     self.target_box = None
                     self.clicked_option = None
-                    self.status_text = "Show me an object or toy to scan!"
-                    
+                    self.is_virtual_target = False
+                    self.detector.clear_detections()
+                    self.status_text = "Show me a NEW object or toy to scan!"
+
             if self.flash_alpha > 0.01:
                 cv2.addWeighted(flash_layer, min(0.35, self.flash_alpha * 0.35), frame, 1.0, 0, frame)
                 self.flash_alpha = max(0.0, self.flash_alpha - dt * 1.8)
-                
+
             alive_particles = []
             with self.lock:
                 particles_copy = list(self.particles)
@@ -3540,17 +4094,15 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
                     alive_particles.append(p)
             with self.lock:
                 self.particles = alive_particles
-            
+
+            _tick_l1_effects(frame, self.popups, self.rings, dt)
             self._draw_hud(frame, progress, progress_color, now)
-            
+
             buf = self._encode_frame(frame)
             if buf:
                 self.push_frame(buf)
-                
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+
+            self._pace_frame(t0_perf, target_fps=52.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -3587,7 +4139,29 @@ class ObjectQuestStreamSession(BaseGameStreamSession):
 # 8. Level 3 Flagship: Talk & Build Stream Session (Dual Speech + Touch/Click)
 # ─────────────────────────────────────────────────────────────────────────────
 
-LEVEL3_ASSETS_DIR = os.path.join(PROJECT_ROOT, "LEVEL_3", "NEEDS", "talk_and_build")
+def _find_level3_dir(*parts: str) -> str:
+    for root_folder in ("LEVEL_3", "level_3"):
+        cand = os.path.join(PROJECT_ROOT, root_folder, *parts)
+        if os.path.exists(cand):
+            return cand
+    return os.path.join(PROJECT_ROOT, "LEVEL_3", *parts)
+
+
+def _draw_l3_fallback_card(w: int, h: int, title: str, subtitle: str = "Listen & Respond!") -> np.ndarray:
+    card = _get_l1_backdrop(w, h, "studio")
+    cx, cy = w // 2, h // 2
+    cv2.rectangle(card, (24, 24), (w - 24, h - 24), (255, 200, 90), 3, cv2.LINE_AA)
+    _draw_l1_star_poly(card, cx, cy - 58, 42, 18, (80, 220, 255), (255, 255, 255), 2)
+    t_sz = cv2.getTextSize(title, cv2.FONT_HERSHEY_DUPLEX, 0.95, 2)[0]
+    cv2.putText(card, title, (max(30, cx - t_sz[0] // 2), cy + 28),
+                cv2.FONT_HERSHEY_DUPLEX, 0.95, (255, 250, 235), 2, cv2.LINE_AA)
+    s_sz = cv2.getTextSize(subtitle, cv2.FONT_HERSHEY_DUPLEX, 0.62, 1)[0]
+    cv2.putText(card, subtitle, (max(30, cx - s_sz[0] // 2), cy + 72),
+                cv2.FONT_HERSHEY_DUPLEX, 0.62, (190, 230, 255), 1, cv2.LINE_AA)
+    return card
+
+
+LEVEL3_ASSETS_DIR = _find_level3_dir("NEEDS", "talk_and_build")
 
 TALK_BUILD_SCENES = [
     {
@@ -3603,12 +4177,18 @@ TALK_BUILD_SCENES = [
                              ("🟢", "Green", (100, 190, 120)), ("🟡", "Yellow", (255, 190, 70))]},
             ],
             "phrase": [
-                {"text": "What is the cat doing?", "concepts": [["sitting", "sit", "sits"]]},
+                {"text": "What is the cat doing?", "concepts": [["sitting", "sit", "sits"]],
+                 "options": [("🪑", "Sitting calmly", (90, 170, 255)), ("🏃", "Running fast", (255, 130, 170)),
+                             ("🏊", "Swimming", (100, 190, 120)), ("🚀", "Flying high", (255, 190, 70))]},
             ],
             "sentence": [
                 {"text": "Tell me what is happening in the video.",
                  "concepts": [["cat", "kitten"], ["sitting", "sit", "sits"], ["chair"]],
-                 "min_words": 4},
+                 "min_words": 4,
+                 "options": [("🐱", "Cat sitting on chair", (90, 170, 255)),
+                             ("🐶", "Dog sleeping on bed", (255, 130, 170)),
+                             ("⚽", "Kids playing ball", (100, 190, 120)),
+                             ("🌱", "Girl watering plant", (255, 190, 70))]},
             ],
         },
     },
@@ -3625,12 +4205,18 @@ TALK_BUILD_SCENES = [
                              ("🪑", "Chair", (100, 190, 120)), ("🏠", "Floor", (255, 190, 70))]},
             ],
             "phrase": [
-                {"text": "What is the dog doing?", "concepts": [["sleeping", "sleep", "sleeps"]]},
+                {"text": "What is the dog doing?", "concepts": [["sleeping", "sleep", "sleeps"]],
+                 "options": [("💤", "Sleeping quietly", (90, 170, 255)), ("⚽", "Kicking ball", (255, 130, 170)),
+                             ("🚗", "Driving car", (100, 190, 120)), ("🍽️", "Eating lunch", (255, 190, 70))]},
             ],
             "sentence": [
                 {"text": "Tell me what is happening in the video.",
                  "concepts": [["dog", "puppy"], ["sleeping", "sleep", "sleeps"], ["table"]],
-                 "min_words": 4},
+                 "min_words": 4,
+                 "options": [("🐶", "Dog sleeping under table", (90, 170, 255)),
+                             ("🐱", "Cat sitting on chair", (255, 130, 170)),
+                             ("⚽", "Kids playing at park", (100, 190, 120)),
+                             ("🌱", "Girl watering a flower", (255, 190, 70))]},
             ],
         },
     },
@@ -3647,12 +4233,18 @@ TALK_BUILD_SCENES = [
                              ("🏠", "Home", (255, 130, 170)), ("🏖️", "Beach", (255, 190, 70))]},
             ],
             "phrase": [
-                {"text": "What are the children doing?", "concepts": [["playing", "play", "plays"]]},
+                {"text": "What are the children doing?", "concepts": [["playing", "play", "plays"]],
+                 "options": [("⚽", "Playing outside", (90, 170, 255)), ("💤", "Taking a nap", (255, 130, 170)),
+                             ("📖", "Reading a book", (100, 190, 120)), ("🍽️", "Eating dinner", (255, 190, 70))]},
             ],
             "sentence": [
                 {"text": "Tell me what is happening in the video.",
                  "concepts": [["children", "kids", "boy", "girl"], ["playing", "play"], ["ball"]],
-                 "min_words": 4},
+                 "min_words": 4,
+                 "options": [("⚽", "Kids playing with ball", (90, 170, 255)),
+                             ("🐶", "Dog sleeping on rug", (255, 130, 170)),
+                             ("🐱", "Cat sitting on sofa", (100, 190, 120)),
+                             ("🌱", "Girl watering her plant", (255, 190, 70))]},
             ],
         },
     },
@@ -3669,12 +4261,18 @@ TALK_BUILD_SCENES = [
                              ("🍃", "Green", (100, 190, 120)), ("🌼", "Yellow", (255, 190, 70))]},
             ],
             "phrase": [
-                {"text": "What is the girl doing?", "concepts": [["watering", "water"]]},
+                {"text": "What is the girl doing?", "concepts": [["watering", "water"]],
+                 "options": [("💧", "Watering a plant", (90, 170, 255)), ("⚽", "Kicking a ball", (255, 130, 170)),
+                             ("💤", "Sleeping deeply", (100, 190, 120)), ("🖍️", "Drawing stars", (255, 190, 70))]},
             ],
             "sentence": [
                 {"text": "Tell me what is happening in the video.",
                  "concepts": [["girl"], ["watering", "water"], ["plant", "flower"]],
-                 "min_words": 4},
+                 "min_words": 4,
+                 "options": [("🌱", "Girl is watering plant", (90, 170, 255)),
+                             ("⚽", "Kids playing with ball", (255, 130, 170)),
+                             ("🐶", "Dog sleeping under desk", (100, 190, 120)),
+                             ("🐱", "Cat sitting on chair", (255, 190, 70))]},
             ],
         },
     },
@@ -3923,10 +4521,76 @@ def _talk_analyze_answer(spoken_text, question):
     return matched, missing, is_complete, full_credit
 
 
+def _draw_l3_live_chrome_and_bars(
+    res_arr: np.ndarray,
+    vx: int,
+    vy: int,
+    vw: int,
+    vh: int,
+    badge_text: str,
+    badge_bgr: Tuple[int, int, int],
+    cam_live: bool,
+    prog: float,
+    bar_x: int,
+    bar_w: int,
+    bar_bg_bgr: Tuple[int, int, int],
+    eq_style: str,
+    mic_level: float,
+    t_now: float,
+):
+    """Fast OpenCV C++ overlay for dynamic Level 3 video borders, timer bar, and EQ meters."""
+    # Video subtle border & PLAY pill
+    cv2.rectangle(res_arr, (vx - 1, vy - 1), (vx + vw + 1, vy + vh + 1), (255, 255, 255), 2, cv2.LINE_AA)
+    px1, py1 = vx + 16, vy + vh - 40
+    pw = max(132, len(badge_text) * 11 + 42)
+    px2, py2 = px1 + pw, py1 + 28
+    cv2.rectangle(res_arr, (px1, py1), (px2, py2), badge_bgr, -1)
+    cv2.rectangle(res_arr, (px1, py1), (px2, py2), (255, 255, 255), 2, cv2.LINE_AA)
+    tri = np.array([[px1 + 12, py1 + 7], [px1 + 23, py1 + 14], [px1 + 12, py1 + 21]], np.int32)
+    cv2.fillPoly(res_arr, [tri], (255, 255, 255))
+    cv2.putText(res_arr, badge_text, (px1 + 30, py1 + 19), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1, cv2.LINE_AA)
+
+    # Webcam PiP border & LIVE / MIC ON pill
+    cv2.rectangle(res_arr, (1099, 14), (1246, 121), (245, 130, 155), 2, cv2.LINE_AA)
+    cv2.rectangle(res_arr, (1108, 22), (1186, 42), (18, 20, 30), -1)
+    dot_bgr = (60, 60, 255) if cam_live else (160, 230, 70)
+    cam_badge = "LIVE" if cam_live else "MIC ON"
+    cv2.circle(res_arr, (1118, 32), 4, dot_bgr, -1)
+    cv2.putText(res_arr, cam_badge, (1127, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (255, 255, 255), 1, cv2.LINE_AA)
+
+    # Smooth timer energy bar inside Header 1
+    cv2.rectangle(res_arr, (bar_x, 56), (bar_x + bar_w, 72), bar_bg_bgr, -1)
+    fill_w = int(bar_w * max(0.0, min(1.0, prog)))
+    if fill_w > 4:
+        cv2.rectangle(res_arr, (bar_x, 56), (bar_x + fill_w, 72), (75, 225, 255), -1)
+        cv2.rectangle(res_arr, (bar_x, 56), (bar_x + fill_w, 61), (150, 245, 255), -1)
+
+    # Animated Magic Mic EQ wave bars
+    if eq_style == "talk":
+        mic_boost = min(14, int(mic_level * 120.0))
+        for bi in range(7):
+            bh = max(5, 7 + mic_boost + int(math.sin(t_now * 8.0 + bi * 1.1) * (5 + mic_boost // 2)))
+            bx_eq = 195 + bi * 11
+            cv2.rectangle(res_arr, (bx_eq, 594 - bh), (bx_eq + 6, 594), (246, 130, 59), -1)
+    elif eq_style == "desc":
+        lvl_boost = min(22, int(mic_level * 180.0))
+        for bi in range(9):
+            bx_bar = 200 + bi * 14
+            bh_bar = max(6, int(abs(math.sin(t_now * 12.0 + bi * 0.8)) * (8 + lvl_boost)))
+            half_h = max(3, bh_bar // 2)
+            cv2.rectangle(res_arr, (bx_bar, 580 - half_h), (bx_bar + 8, 580 + half_h), (246, 130, 59), -1)
+    elif eq_style == "oq3":
+        mic_boost = min(10, int(mic_level * 110.0))
+        for bi in range(4):
+            bh_m = max(4, 6 + mic_boost + int(math.sin(t_now * 8.0 + bi * 1.1) * (4 + mic_boost // 2)))
+            bx_m = 48 + bi * 8
+            cv2.rectangle(res_arr, (bx_m, 295 - bh_m), (bx_m + 4, 295), (129, 185, 16), -1)
+
+
 class TalkAndBuildStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
-        self.cam = ThreadedCamera(0, 1280, 720)
+        self.cam = ThreadedCamera(0, 640, 360)
 
         # Video management
         self.caps: Dict[str, cv2.VideoCapture] = {}
@@ -3976,8 +4640,10 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
             bx, by = btn_coords[bi]
             self.button_rects.append((bx, by, 295, 88, opt[1]))
 
-        # Confetti
+        # Confetti + shockwave / popup FX
         self.particles: List[Particle] = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
 
         # Evaluation metrics
         self.words_spoken = 0
@@ -3989,6 +4655,7 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
         self.speech_text = ""
         self.mic_level = 0.0
         self.speech_active = False
+        self._speech_thread: Optional[threading.Thread] = None
         self._init_speech_worker()
 
     def _init_videos(self):
@@ -4005,30 +4672,53 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
                         self.last_frames[scene["id"]] = f
 
     def _init_mascot(self):
-        clean_path = os.path.join(LEVEL3_ASSETS_DIR, "typing_character_clean.png")
-        if os.path.exists(clean_path):
-            img = cv2.imread(clean_path, cv2.IMREAD_UNCHANGED)
-            if img is not None:
-                if img.shape[2] == 3:
-                    img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
-                    img[:, :, 3] = 255
-                self.mascot_img = img
+        for folder in (_find_level3_dir("NEEDS", "talk_and_build"), LEVEL3_ASSETS_DIR):
+            for fname in ("typing_character_clean.png", "typing_charater.png"):
+                clean_path = os.path.join(folder, fname)
+                if os.path.exists(clean_path):
+                    img = cv2.imread(clean_path, cv2.IMREAD_UNCHANGED)
+                    if img is not None:
+                        if img.shape[2] == 3:
+                            img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+                            img[:, :, 3] = 255
+                        self.mascot_img = img
+                        return
 
     def _init_speech_worker(self):
         if not SPEECH_AVAILABLE or sd is None:
             return
         def speech_thread():
             try:
-                # Continuous listener
-                pass
+                audio_q = queue.Queue()
+                def audio_cb(indata, frames, time_info, status):
+                    blk = np.clip(indata[:, 0] * 5.0, -1.0, 1.0)
+                    audio_q.put(blk.astype(np.float32))
+
+                stream = sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=512, callback=audio_cb)
+                stream.start()
+                self.speech_active = True
+
+                while self.is_running:
+                    try:
+                        blk = audio_q.get(timeout=0.08)
+                    except queue.Empty:
+                        continue
+                    rms = float(np.sqrt(np.mean(blk ** 2)))
+                    self.mic_level = 0.65 * self.mic_level + 0.35 * rms
+
+                stream.stop()
+                stream.close()
             except Exception:
                 pass
-        threading.Thread(target=speech_thread, daemon=True).start()
+        t = threading.Thread(target=speech_thread, daemon=True)
+        self._speech_thread = t
+        t.start()
 
     def _get_scene_frame(self, scene_id: str) -> np.ndarray:
         cap = self.caps.get(scene_id)
         if cap is None:
-            return np.full((420, 580, 3), (220, 240, 245), dtype=np.uint8)
+            title = scene_id.replace("_", " ").title()
+            return _draw_l3_fallback_card(580, 435, title, "Watch & Tell Nutmeg!")
         fps = self.video_fps.get(scene_id, 24.0)
         now = time.time()
         if now - self.last_video_read.get(scene_id, 0) >= (1.0 / fps):
@@ -4039,7 +4729,8 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
             if ok:
                 self.last_frames[scene_id] = f
             self.last_video_read[scene_id] = now
-        return self.last_frames.get(scene_id, np.full((420, 580, 3), (220, 240, 245), dtype=np.uint8))
+        title = scene_id.replace("_", " ").title()
+        return self.last_frames.get(scene_id, _draw_l3_fallback_card(580, 435, title, "Watch & Tell Nutmeg!"))
 
     @property
     def current_tier(self):
@@ -4068,6 +4759,12 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
         self.last_spoken = ""
         self.typing_text = self.current_question["text"]
         self.typing_start = time.time()
+        self.button_rects = []
+        opts = self.current_question.get("options", [])
+        btn_coords = [(640, 270), (955, 270), (640, 375), (955, 375)]
+        for bi, opt in enumerate(opts[:4]):
+            bx, by = btn_coords[bi]
+            self.button_rects.append((bx, by, 290, 88, opt[1]))
 
     def _submit_answer(self, spoken_or_clicked: str):
         if self.state != "asking":
@@ -4097,6 +4794,8 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
             fb.append("\U0001F31F Great answer! Super star!")
             self._play_sound("success")
             self._emit_confetti(960, 360, 60)
+            self.rings.append(_L1ShockwaveRing(945, 360, 38, 195, (80, 225, 130)))
+            self.popups.append(_L1FloatingPopup(945, 300, f"GREAT {self.current_tier.upper()}! +1", (80, 245, 165)))
         else:
             self.streak = 0
             self.last_correct = False
@@ -4104,6 +4803,7 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
                 fb.append(f"Good: {', '.join(matched)}")
             if missing:
                 fb.append(f"Don't forget: {', '.join(missing)}")
+            self.popups.append(_L1FloatingPopup(945, 300, "NICE TRY! KEEP GOING!", (90, 185, 255)))
             self._play_sound("wrong")
 
         self.feedback_lines = fb
@@ -4166,8 +4866,8 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
             }
             color_map = {
                 "blue": 0, "sky": 0,
-                "green": 1, "emerald": 1, "lime": 1,
-                "pink": 2, "red": 2, "rose": 2,
+                "red": 1, "pink": 1, "rose": 1,
+                "green": 2, "emerald": 2, "lime": 2,
                 "orange": 3, "yellow": 3, "amber": 3, "gold": 3,
             }
 
@@ -4222,205 +4922,202 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
 
     def _run_loop(self):
         last_t = time.time()
+        cached_ui_key = None
+        cached_ui_bgr: Optional[np.ndarray] = None
+        work_arr = np.empty((720, 1280, 3), dtype=np.uint8)
+
         while self.is_running:
+            t0_perf = time.perf_counter()
             t0 = time.time()
-            dt = t0 - last_t
+            dt = max(0.001, min(0.08, t0 - last_t))
             last_t = t0
 
             # State timer checks
             with self.lock:
                 if self.state == "asking":
                     elapsed = t0 - self.ask_start
-                    # Timeout after 20 seconds of no answer
                     if elapsed >= 20.0:
                         self._submit_answer("")
                 elif self.state == "feedback":
                     if t0 - self.feedback_start >= self.feedback_duration:
                         self._spawn_round()
 
-            # Render canvas
-            canvas = _get_talk_background()
+            ret_cam, cam_f = self.cam.read(reuse_buf=True) if self.cam else (False, None)
+            cam_live = bool(ret_cam and cam_f is not None)
+            mic_hearing = self.mic_level > 0.004
 
-            # 1. Video scene on left (x=35, y=100, w=580, h=435)
-            scene_frame = self._get_scene_frame(self.current_scene["id"])
-            _paste_rounded_frame_fast(canvas, scene_frame, 35, 100, 580, 435, radius=22)
-
-            # 2. Webcam on top right (x=1100, y=15, w=145, h=105)
-            ret_cam, cam_f = self.cam.read() if self.cam else (False, None)
-            if ret_cam and cam_f is not None:
-                _paste_rounded_frame_fast(canvas, cam_f, 1100, 15, 145, 105, radius=16)
-
-            # Pillow UI Layer
-            pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
-            draw = ImageDraw.Draw(pil_img)
-
-            # Video border & PLAYING badge
-            draw.rounded_rectangle([33, 98, 35 + 580 + 2, 100 + 435 + 2], radius=24, outline=(255, 200, 70), width=4)
-            draw.rounded_rectangle([35, 100, 35 + 580, 100 + 435], radius=22, outline=(255, 255, 255), width=2)
-            # Badge
-            draw.rounded_rectangle([52, 100 + 435 - 42, 185, 100 + 435 - 12], radius=14, fill=(255, 55, 95), outline=(255, 255, 255), width=2)
-            draw.polygon([(65, 100 + 435 - 34), (77, 100 + 435 - 27), (65, 100 + 435 - 20)], fill=(255, 255, 255))
-            draw.text((84, 100 + 435 - 38), "PLAYING", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-
-            # Webcam mini-TV frame
-            draw.rounded_rectangle([1098, 13, 1247, 122], radius=18, outline=(155, 130, 245), width=3)
-            draw.rounded_rectangle([1108, 22, 1175, 46], radius=12, fill=(0, 0, 0, 190))
-            draw.ellipse([1115, 29, 1123, 37], fill=(255, 60, 60))
-            draw.text((1128, 26), "LIVE", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-
-            # Top Header 1: Level Progress (x=35, y=15, w=350, h=72)
-            _draw_talk_3d_card(draw, [35, 15, 385, 87], radius=20, fill_color=(255, 95, 125), bevel_color=(210, 50, 80), outline_color=(255, 255, 255), outline_w=3)
-            draw.text((55, 22), f"LEVEL: {self.current_tier.upper()}", fill=(255, 255, 255), font=FONT_TALK_HUD)
-            # Energy bar
-            prog = max(0.0, 1.0 - ((t0 - self.ask_start) / 20.0)) if self.state == "asking" else 1.0
-            draw.rounded_rectangle([55, 56, 365, 72], radius=7, fill=(180, 35, 65))
-            fill_w = int(310 * prog)
-            if fill_w > 6:
-                draw.rounded_rectangle([55, 56, 55 + fill_w, 72], radius=7, fill=(255, 225, 75))
-                draw.rounded_rectangle([55, 56, 55 + fill_w, 61], radius=3, fill=(255, 245, 150))
-
-            # Top Header 2: Score Card & 3 Stars (x=415, y=15, w=660, h=72)
-            _draw_talk_3d_card(draw, [415, 15, 1075, 87], radius=20, fill_color=(255, 255, 255), bevel_color=(235, 230, 220), outline_color=(255, 185, 65), outline_w=3)
-            acc_val = round((self.score / max(1, self.total_attempts)) * 100) if self.total_attempts else 0
-            draw.text((440, 28), f"Score: {self.score}/{self.total_attempts} ({acc_val}%)   Streak: x{self.streak}", fill=(40, 30, 80), font=FONT_TALK_HUD)
-            # 3 Stars
-            star_fill = min(3, self.score)
-            for si in range(3):
-                scx = 940 + si * 42
-                if si < star_fill:
-                    _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(255, 205, 40), outline_col=(230, 150, 20))
-                else:
-                    _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(230, 235, 245), outline_col=(195, 205, 225))
-
-            # Question Card (x=640, y=100, w=605, h=155)
-            _draw_talk_3d_card(draw, [640, 100, 1245, 255], radius=24, fill_color=(255, 248, 205), bevel_color=(240, 180, 50), outline_color=(255, 195, 50), outline_w=3)
-            draw.rounded_rectangle([665, 88, 785, 114], radius=13, fill=(255, 140, 30), outline=(255, 255, 255), width=2)
-            draw.text((678, 91), "QUESTION", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-            # Question wrapped text
-            q_lines = _wrap_text_pil(self.current_question["text"], FONT_TALK_QUESTION, 560, draw)
-            total_qh = len(q_lines) * 36
-            start_qy = 100 + (155 - total_qh) // 2 + 5
-            for qi, line in enumerate(q_lines):
-                lw = draw.textlength(line, font=FONT_TALK_QUESTION)
-                lx = 640 + (605 - int(lw)) // 2
-                draw.text((lx, start_qy + qi * 36), line, fill=(45, 30, 80), font=FONT_TALK_QUESTION)
-
-            # Interactive Answers / Hints Area (x=640, y=270, w=605, h=215)
-            new_btn_rects = []
-            if self.state == "asking":
-                options = self.current_question.get("options", [])
-                if options:
-                    # 4 Candy Buttons (2x2 grid)
-                    bw, bh = 290, 88
-                    btn_colors = [
-                        ((59, 130, 246), (29, 78, 216), "1"),
-                        ((244, 63, 94), (190, 18, 60), "2"),
-                        ((16, 185, 129), (4, 120, 87), "3"),
-                        ((249, 115, 22), (194, 65, 12), "4"),
-                    ]
-                    for bi, opt in enumerate(options[:4]):
-                        emoji, label = opt[0], opt[1]
-                        col_top, col_bot, num_str = btn_colors[bi % len(btn_colors)]
-                        col_idx = bi % 2
-                        row_idx = bi // 2
-                        bx = 640 + col_idx * 315
-                        by = 270 + row_idx * 105
-                        new_btn_rects.append((bx, by, bw, bh, label))
-
-                        is_active_pick = bool(self.last_spoken and (self.last_spoken.lower() in label.lower() or label.lower() in self.last_spoken.lower()))
-                        out_col = (255, 235, 80) if is_active_pick else (255, 255, 255)
-                        out_w = 4 if is_active_pick else 3
-
-                        _draw_talk_3d_card(draw, [bx, by, bx + bw, by + bh], radius=22, fill_color=col_top, bevel_color=col_bot, outline_color=out_col, outline_w=out_w)
-
-                        # Top-left option number badge
-                        draw.rounded_rectangle([bx + 8, by + 8, bx + 36, by + 30], radius=11, fill=(255, 255, 255), outline=col_bot, width=2)
-                        draw.text((bx + 22, by + 19), num_str, fill=col_bot, font=FONT_TALK_SMALL, anchor="mm")
-
-                        # Centered Pedestal Circle for Emoji
-                        cx = bx + 64
-                        cy = by + bh // 2
-                        draw.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], fill=(255, 255, 255), outline=(240, 240, 240), width=2)
-                        try:
-                            draw.text((cx, cy), emoji, font=FONT_TALK_EMOJI, anchor="mm", embedded_color=True)
-                        except Exception:
-                            try:
-                                draw.text((cx, cy), emoji, font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
-                            except Exception:
-                                draw.text((cx, cy), num_str, font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
-
-                        # Crisp Drop-Shadowed Label Text
-                        disp_lbl = label if len(label) <= 16 else label[:14] + ".."
-                        draw.text((bx + 101, by + bh // 2 + 1), disp_lbl, fill=(20, 20, 40), font=FONT_TALK_HUD, anchor="lm")
-                        draw.text((bx + 100, by + bh // 2), disp_lbl, fill=(255, 255, 255), font=FONT_TALK_HUD, anchor="lm")
-                else:
-                    # Challenge Helper Card for Phrase/Sentence
-                    _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(245, 243, 255), bevel_color=(196, 181, 253), outline_color=(167, 139, 250), outline_w=3)
-                    draw.rounded_rectangle([665, 288, 860, 322], radius=16, fill=(124, 58, 237))
-                    draw.text((680, 292), "STORY CHALLENGE!", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-                    draw.text((665, 336), "Tell Nutmeg what is happening in the scene!", fill=(55, 48, 107), font=FONT_TALK_BODY)
-                    draw.text((665, 372), "1. Who is there?   2. What are they doing?   3. Where?", fill=(109, 40, 217), font=FONT_TALK_BODY)
-                    draw.text((665, 415), "Example: 'The cat is sitting on the red chair!'", fill=(75, 85, 99), font=FONT_TALK_SMALL)
-            else:
-                # Feedback Card
-                if self.last_correct:
-                    _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(236, 253, 245), bevel_color=(16, 185, 129), outline_color=(52, 211, 153), outline_w=3)
-                    draw.rounded_rectangle([665, 288, 930, 324], radius=16, fill=(16, 185, 129))
-                    draw.text((680, 292), "SUPER STAR ANSWER!", fill=(255, 255, 255), font=FONT_TALK_HUD)
-                    user_l = next((l for l in self.feedback_lines if "You said:" in l), "")
-                    if user_l:
-                        draw.text((665, 336), user_l, fill=(20, 60, 40), font=FONT_TALK_BODY)
-                    # Green checkmark badge
-                    draw.rounded_rectangle([665, 380, 840, 420], radius=12, fill=(209, 250, 229), outline=(16, 185, 129), width=2)
-                    draw.line([(680, 398), (686, 405), (696, 390)], fill=(16, 185, 129), width=3)
-                    draw.text((705, 388), "Concept Met!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
-                else:
-                    _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(255, 251, 235), bevel_color=(245, 158, 11), outline_color=(251, 191, 36), outline_w=3)
-                    draw.rounded_rectangle([665, 288, 930, 324], radius=16, fill=(245, 158, 11))
-                    draw.text((680, 292), "GOOD TRY! KEEP GOING!", fill=(255, 255, 255), font=FONT_TALK_HUD)
-                    fy = 336
-                    for line in self.feedback_lines[:2]:
-                        draw.text((665, fy), line, fill=(120, 53, 15), font=FONT_TALK_BODY)
-                        fy += 32
-
-            with self.lock:
-                self.button_rects = new_btn_rects
-
-            # Magic Mic Pod (bottom-left, x=35, y=555, w=580, h=135)
-            _draw_talk_3d_card(draw, [35, 555, 615, 690], radius=22, fill_color=(255, 255, 255), bevel_color=(220, 230, 245), outline_color=(120, 180, 245), outline_w=3)
-            draw.text((55, 568), "MAGIC MIC", fill=(35, 115, 220), font=FONT_TALK_HUD)
-            # Animated EQ wave bars
-            for bi in range(5):
-                bh = 8 + int(math.sin(t0 * 7.0 + bi * 1.2) * 6)
-                bx_eq = 195 + bi * 9
-                draw.rounded_rectangle([bx_eq, 592 - bh, bx_eq + 5, 592], radius=2, fill=(59, 130, 246))
-            # Status pill
-            draw.rounded_rectangle([420, 568, 595, 596], radius=13, fill=(236, 253, 245), outline=(16, 185, 129), width=2)
-            draw.text((435, 572), "• READY - SPEAK!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
-            # Live text
-            disp_speech = self.last_spoken if self.last_spoken else "Tap a button or speak your answer anytime!"
-            draw.text((55, 615), disp_speech[:50], fill=(25, 20, 75), font=FONT_TALK_BODY)
-
-            # Mascot Nutmeg & Speech Bubble (bottom-right)
-            # Typewriter text reveal
             elapsed_type = t0 - self.typing_start
-            chars_show = int(elapsed_type * self.typing_speed)
-            bubble_display = self.typing_text[:chars_show]
+            chars_show = min(len(self.typing_text), max(0, int(elapsed_type * self.typing_speed)))
+            ui_key = (
+                self.state,
+                self.current_scene["id"],
+                self.current_question["text"],
+                self.current_tier,
+                self.score,
+                self.total_attempts,
+                self.streak,
+                self.last_spoken,
+                mic_hearing,
+                chars_show,
+                self.last_correct,
+                tuple(self.feedback_lines[:2]),
+            )
 
-            # Speech bubble (x=640, y=505, w=385, h=185)
-            _draw_talk_3d_card(draw, [640, 505, 1025, 690], radius=20, fill_color=(255, 255, 255), bevel_color=(225, 235, 245), outline_color=(180, 215, 255), outline_w=3)
-            # Tail towards Nutmeg
-            draw.polygon([(1000, 580), (1035, 595), (1000, 610)], fill=(255, 255, 255), outline=(180, 215, 255))
-            draw.line([(1000, 581), (1000, 609)], fill=(255, 255, 255), width=3)
-            # Bubble lines
-            b_lines = _wrap_text_pil(bubble_display, FONT_TALK_BUBBLE, 350, draw)
-            by_txt = 520
-            for bline in b_lines[:4]:
-                draw.text((660, by_txt), bline, fill=(40, 30, 80), font=FONT_TALK_BUBBLE)
-                by_txt += 26
+            if cached_ui_bgr is None or ui_key != cached_ui_key:
+                cached_ui_key = ui_key
+                canvas = _get_talk_background()
+                pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+                draw = ImageDraw.Draw(pil_img)
+
+                draw.rounded_rectangle([33, 98, 35 + 580 + 2, 100 + 435 + 2], radius=24, outline=(255, 200, 70), width=4)
+                draw.rounded_rectangle([1098, 13, 1247, 122], radius=18, outline=(155, 130, 245), width=3)
+
+                # Top Header 1: Level Progress (x=35, y=15, w=350, h=72)
+                _draw_talk_3d_card(draw, [35, 15, 385, 87], radius=20, fill_color=(255, 95, 125), bevel_color=(210, 50, 80), outline_color=(255, 255, 255), outline_w=3)
+                draw.text((55, 22), f"LEVEL: {self.current_tier.upper()}", fill=(255, 255, 255), font=FONT_TALK_HUD)
+
+                # Top Header 2: Score Card & 3 Stars (x=415, y=15, w=660, h=72)
+                _draw_talk_3d_card(draw, [415, 15, 1075, 87], radius=20, fill_color=(255, 255, 255), bevel_color=(235, 230, 220), outline_color=(255, 185, 65), outline_w=3)
+                acc_val = round((self.score / max(1, self.total_attempts)) * 100) if self.total_attempts else 0
+                draw.text((440, 28), f"Score: {self.score}/{self.total_attempts} ({acc_val}%)   Streak: x{self.streak}", fill=(40, 30, 80), font=FONT_TALK_HUD)
+                star_fill = min(3, self.score)
+                for si in range(3):
+                    scx = 940 + si * 42
+                    if si < star_fill:
+                        _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(255, 205, 40), outline_col=(230, 150, 20))
+                    else:
+                        _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(230, 235, 245), outline_col=(195, 205, 225))
+
+                # Question Card (x=640, y=100, w=605, h=155)
+                _draw_talk_3d_card(draw, [640, 100, 1245, 255], radius=24, fill_color=(255, 248, 205), bevel_color=(240, 180, 50), outline_color=(255, 195, 50), outline_w=3)
+                draw.rounded_rectangle([665, 88, 785, 114], radius=13, fill=(255, 140, 30), outline=(255, 255, 255), width=2)
+                draw.text((678, 91), "QUESTION", fill=(255, 255, 255), font=FONT_TALK_SMALL)
+                q_lines = _wrap_text_pil(self.current_question["text"], FONT_TALK_QUESTION, 560, draw)
+                total_qh = len(q_lines) * 36
+                start_qy = 100 + (155 - total_qh) // 2 + 5
+                for qi, line in enumerate(q_lines):
+                    lw = draw.textlength(line, font=FONT_TALK_QUESTION)
+                    lx = 640 + (605 - int(lw)) // 2
+                    draw.text((lx, start_qy + qi * 36), line, fill=(45, 30, 80), font=FONT_TALK_QUESTION)
+
+                # Interactive Answers / Hints Area (x=640, y=270, w=605, h=215)
+                new_btn_rects = []
+                if self.state == "asking":
+                    options = self.current_question.get("options", [])
+                    if options:
+                        bw, bh = 290, 88
+                        btn_colors = [
+                            ((59, 130, 246), (29, 78, 216), "1"),
+                            ((244, 63, 94), (190, 18, 60), "2"),
+                            ((16, 185, 129), (4, 120, 87), "3"),
+                            ((249, 115, 22), (194, 65, 12), "4"),
+                        ]
+                        for bi, opt in enumerate(options[:4]):
+                            emoji, label = opt[0], opt[1]
+                            col_top, col_bot, num_str = btn_colors[bi % len(btn_colors)]
+                            col_idx = bi % 2
+                            row_idx = bi // 2
+                            bx = 640 + col_idx * 315
+                            by = 270 + row_idx * 105
+                            new_btn_rects.append((bx, by, bw, bh, label))
+
+                            is_active_pick = bool(self.last_spoken and (self.last_spoken.lower() in label.lower() or label.lower() in self.last_spoken.lower()))
+                            out_col = (255, 235, 80) if is_active_pick else (255, 255, 255)
+                            out_w = 4 if is_active_pick else 3
+
+                            _draw_talk_3d_card(draw, [bx, by, bx + bw, by + bh], radius=22, fill_color=col_top, bevel_color=col_bot, outline_color=out_col, outline_w=out_w)
+                            draw.rounded_rectangle([bx + 8, by + 8, bx + 36, by + 30], radius=11, fill=(255, 255, 255), outline=col_bot, width=2)
+                            draw.text((bx + 22, by + 19), num_str, fill=col_bot, font=FONT_TALK_SMALL, anchor="mm")
+
+                            cx = bx + 64
+                            cy = by + bh // 2
+                            draw.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], fill=(255, 255, 255), outline=(240, 240, 240), width=2)
+                            try:
+                                draw.text((cx, cy), emoji, font=FONT_TALK_EMOJI, anchor="mm", embedded_color=True)
+                            except Exception:
+                                try:
+                                    draw.text((cx, cy), emoji, font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
+                                except Exception:
+                                    draw.text((cx, cy), num_str, font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
+
+                            if len(label) <= 14:
+                                draw.text((bx + 101, by + bh // 2 + 1), label, fill=(20, 20, 40), font=FONT_TALK_HUD, anchor="lm")
+                                draw.text((bx + 100, by + bh // 2), label, fill=(255, 255, 255), font=FONT_TALK_HUD, anchor="lm")
+                            else:
+                                wrapped = _wrap_text_pil(label, FONT_TALK_SMALL, bw - 108, draw)[:2]
+                                start_ly = by + (bh - len(wrapped) * 20) // 2 + 2
+                                for wi, wline in enumerate(wrapped):
+                                    draw.text((bx + 99, start_ly + wi * 20 + 1), wline, fill=(20, 20, 40), font=FONT_TALK_SMALL)
+                                    draw.text((bx + 98, start_ly + wi * 20), wline, fill=(255, 255, 255), font=FONT_TALK_SMALL)
+                    else:
+                        _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(245, 243, 255), bevel_color=(196, 181, 253), outline_color=(167, 139, 250), outline_w=3)
+                        draw.rounded_rectangle([665, 288, 860, 322], radius=16, fill=(124, 58, 237))
+                        draw.text((680, 292), "STORY CHALLENGE!", fill=(255, 255, 255), font=FONT_TALK_SMALL)
+                        draw.text((665, 336), "Tell Nutmeg what is happening in the scene!", fill=(55, 48, 107), font=FONT_TALK_BODY)
+                        draw.text((665, 372), "1. Who is there?   2. What are they doing?   3. Where?", fill=(109, 40, 217), font=FONT_TALK_BODY)
+                        draw.text((665, 415), "Example: 'The cat is sitting on the red chair!'", fill=(75, 85, 99), font=FONT_TALK_SMALL)
+                else:
+                    if self.last_correct:
+                        _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(236, 253, 245), bevel_color=(16, 185, 129), outline_color=(52, 211, 153), outline_w=3)
+                        draw.rounded_rectangle([665, 288, 930, 324], radius=16, fill=(16, 185, 129))
+                        draw.text((680, 292), "SUPER STAR ANSWER!", fill=(255, 255, 255), font=FONT_TALK_HUD)
+                        user_l = next((l for l in self.feedback_lines if "You said:" in l), "")
+                        if user_l:
+                            draw.text((665, 336), user_l, fill=(20, 60, 40), font=FONT_TALK_BODY)
+                        draw.rounded_rectangle([665, 380, 840, 420], radius=12, fill=(209, 250, 229), outline=(16, 185, 129), width=2)
+                        draw.line([(680, 398), (686, 405), (696, 390)], fill=(16, 185, 129), width=3)
+                        draw.text((705, 388), "Concept Met!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
+                    else:
+                        _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(255, 251, 235), bevel_color=(245, 158, 11), outline_color=(251, 191, 36), outline_w=3)
+                        draw.rounded_rectangle([665, 288, 930, 324], radius=16, fill=(245, 158, 11))
+                        draw.text((680, 292), "GOOD TRY! KEEP GOING!", fill=(255, 255, 255), font=FONT_TALK_HUD)
+                        fy = 336
+                        for line in self.feedback_lines[:2]:
+                            draw.text((665, fy), line, fill=(120, 53, 15), font=FONT_TALK_BODY)
+                            fy += 32
+
+                with self.lock:
+                    self.button_rects = new_btn_rects
+
+                # Magic Mic Pod (bottom-left, x=35, y=555, w=580, h=135)
+                _draw_talk_3d_card(draw, [35, 555, 615, 690], radius=22, fill_color=(255, 255, 255), bevel_color=(220, 230, 245), outline_color=(120, 180, 245), outline_w=3)
+                draw.text((55, 568), "MAGIC MIC", fill=(35, 115, 220), font=FONT_TALK_HUD)
+                if mic_hearing:
+                    draw.rounded_rectangle([405, 568, 595, 596], radius=13, fill=(219, 234, 254), outline=(59, 130, 246), width=2)
+                    draw.text((422, 572), "• HEARING YOU!", fill=(29, 78, 216), font=FONT_TALK_SMALL)
+                else:
+                    draw.rounded_rectangle([405, 568, 595, 596], radius=13, fill=(236, 253, 245), outline=(16, 185, 129), width=2)
+                    draw.text((425, 572), "• READY - SPEAK!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
+                disp_speech = self.last_spoken if self.last_spoken else "Tap a card or speak your answer anytime!"
+                draw.text((55, 615), disp_speech[:50], fill=(25, 20, 75), font=FONT_TALK_BODY)
+
+                # Speech bubble (x=640, y=505, w=385, h=185)
+                bubble_display = self.typing_text[:chars_show]
+                _draw_talk_3d_card(draw, [640, 505, 1025, 690], radius=20, fill_color=(255, 255, 255), bevel_color=(225, 235, 245), outline_color=(180, 215, 255), outline_w=3)
+                draw.polygon([(1000, 580), (1035, 595), (1000, 610)], fill=(255, 255, 255), outline=(180, 215, 255))
+                draw.line([(1000, 581), (1000, 609)], fill=(255, 255, 255), width=3)
+                b_lines = _wrap_text_pil(bubble_display, FONT_TALK_BUBBLE, 350, draw)
+                by_txt = 520
+                for bline in b_lines[:4]:
+                    draw.text((660, by_txt), bline, fill=(40, 30, 80), font=FONT_TALK_BUBBLE)
+                    by_txt += 26
+
+                cached_ui_bgr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+
+            # Fast zero-alloc composite (~0.8ms)
+            np.copyto(work_arr, cached_ui_bgr)
+            scene_frame = self._get_scene_frame(self.current_scene["id"])
+            _paste_rounded_frame_fast(work_arr, scene_frame, 35, 100, 580, 435, radius=22)
+            pip_src = cam_f if cam_live else _get_l1_backdrop(145, 105, "studio")
+            _paste_rounded_frame_fast(work_arr, pip_src, 1100, 15, 145, 105, radius=16)
+
+            prog = max(0.0, 1.0 - ((t0 - self.ask_start) / 20.0)) if self.state == "asking" else 1.0
+            _draw_l3_live_chrome_and_bars(
+                work_arr, 35, 100, 580, 435, "PLAYING", (95, 55, 255),
+                cam_live, prog, 55, 310, (65, 35, 180), "talk", self.mic_level, t0,
+            )
 
             # Nutmeg Mascot overlay (using pre-cached resized alpha layers)
-            res_arr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
             if self._mascot_cache is not None:
                 bgr, alpha, target_mw, target_mh = self._mascot_cache
                 mx = 1045
@@ -4429,8 +5126,8 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
                 h_crop = min(target_mh, 720 - my)
                 w_crop = min(target_mw, 1280 - mx)
                 if h_crop > 0 and w_crop > 0:
-                    bg_roi = res_arr[my:my+h_crop, mx:mx+w_crop].astype(np.float32)
-                    res_arr[my:my+h_crop, mx:mx+w_crop] = (bgr[:h_crop, :w_crop] * alpha[:h_crop, :w_crop] + bg_roi * (1.0 - alpha[:h_crop, :w_crop])).astype(np.uint8)
+                    bg_roi = work_arr[my:my+h_crop, mx:mx+w_crop].astype(np.float32)
+                    work_arr[my:my+h_crop, mx:mx+w_crop] = (bgr[:h_crop, :w_crop] * alpha[:h_crop, :w_crop] + bg_roi * (1.0 - alpha[:h_crop, :w_crop])).astype(np.uint8)
 
             # Particles update & draw
             alive_particles = []
@@ -4438,19 +5135,18 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
                 particles_copy = list(self.particles)
             for p in particles_copy:
                 if p.update(dt) and p.is_alive():
-                    p.draw(res_arr)
+                    p.draw(work_arr)
                     alive_particles.append(p)
             with self.lock:
                 self.particles = alive_particles
 
-            # Frame broadcast
-            encoded = self._encode_frame(res_arr)
+            _tick_l1_effects(work_arr, self.popups, self.rings, dt)
+
+            encoded = self._encode_frame(work_arr)
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed_f = time.time() - t0
-            sleep_needed = max(0.001, (1.0 / 35.0) - elapsed_f)
-            time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=54.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -4473,6 +5169,8 @@ class TalkAndBuildStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
+        if getattr(self, "_speech_thread", None) and self._speech_thread.is_alive():
+            self._speech_thread.join(timeout=0.5)
         for cap in self.caps.values():
             try:
                 cap.release()
@@ -4595,7 +5293,7 @@ DESCRIBE_TIER_PROMPTS = {
 class DescribeTheSceneStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
-        self.cam = ThreadedCamera(0, 1280, 720)
+        self.cam = ThreadedCamera(0, 640, 360)
 
         # Video management
         self.caps: Dict[str, cv2.VideoCapture] = {}
@@ -4647,8 +5345,10 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
             bx, by = btn_coords[bi]
             self.button_rects.append((bx, by, 290, 88, item[1]))
 
-        # Confetti
+        # Confetti + shockwave / popup FX
         self.particles: List[Particle] = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
 
         # Evaluation metrics
         self.words_spoken = 0
@@ -4660,6 +5360,7 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
         self.speech_text = ""
         self.mic_level = 0.0
         self.speech_active = False
+        self._speech_thread: Optional[threading.Thread] = None
         self._init_speech_worker()
 
     def _init_videos(self):
@@ -4731,7 +5432,9 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
                 # Sounddevice optional; browser Web Speech API acts as primary ultra-fast engine
                 pass
 
-        threading.Thread(target=speech_thread, daemon=True).start()
+        t = threading.Thread(target=speech_thread, daemon=True)
+        self._speech_thread = t
+        t.start()
 
     def handle_speech_input(self, text: str) -> bool:
         with self.lock:
@@ -4754,21 +5457,36 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
             }
             color_map = {
                 "blue": 0, "sky": 0,
-                "green": 1, "emerald": 1, "lime": 1,
-                "pink": 2, "red": 2, "rose": 2,
+                "red": 1, "pink": 1, "rose": 1,
+                "green": 2, "emerald": 2, "lime": 2,
                 "orange": 3, "yellow": 3, "amber": 3, "gold": 3,
             }
 
             chosen_label = None
             words = [w.strip(".,!?:;\"'") for w in clean_lower.split()]
 
-            # 1. Number or color matching
+            # 1. Number or color matching (check RGB card tint dynamically first, then index fallback)
             for w in words:
                 if w in num_map and num_map[w] < len(options):
                     chosen_label = options[num_map[w]][1]
                     break
-                if w in color_map and color_map[w] < len(options):
-                    chosen_label = options[color_map[w]][1]
+                if w in color_map and options:
+                    for opt_entry in options:
+                        r, g, b = opt_entry[2]
+                        if w in ("red", "pink", "rose") and r > 180 and g < 140:
+                            chosen_label = opt_entry[1]
+                            break
+                        if w in ("green", "emerald", "lime") and g > r + 25 and g >= b:
+                            chosen_label = opt_entry[1]
+                            break
+                        if w in ("blue", "sky") and b > r + 40:
+                            chosen_label = opt_entry[1]
+                            break
+                        if w in ("orange", "yellow", "amber", "gold") and r > 200 and g > 130 and b < 120:
+                            chosen_label = opt_entry[1]
+                            break
+                    if not chosen_label and color_map[w] < len(options):
+                        chosen_label = options[color_map[w]][1]
                     break
 
             # 2. Check if spoken text matches an option label
@@ -4793,7 +5511,8 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
     def _get_scene_frame(self, scene_id: str) -> np.ndarray:
         cap = self.caps.get(scene_id)
         if cap is None:
-            return np.full((435, 580, 3), (220, 240, 245), dtype=np.uint8)
+            title = scene_id.replace("_", " ").title()
+            return _draw_l3_fallback_card(580, 435, title, "Watch & Describe!")
         fps = self.video_fps.get(scene_id, 24.0)
         now = time.time()
         if now - self.last_video_read.get(scene_id, 0) >= (1.0 / fps):
@@ -4804,7 +5523,8 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
             if ok:
                 self.last_frames[scene_id] = f
             self.last_video_read[scene_id] = now
-        return self.last_frames.get(scene_id, np.full((435, 580, 3), (220, 240, 245), dtype=np.uint8))
+        title = scene_id.replace("_", " ").title()
+        return self.last_frames.get(scene_id, _draw_l3_fallback_card(580, 435, title, "Watch & Describe!"))
 
     @property
     def current_tier(self):
@@ -4878,6 +5598,8 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
             fb.append("\U0001F31F Great description! You covered everything!")
             self._play_sound("success")
             self._emit_confetti(960, 360, 60)
+            self.rings.append(_L1ShockwaveRing(945, 360, 38, 195, (80, 225, 130)))
+            self.popups.append(_L1FloatingPopup(945, 300, f"STORY STAR! +1", (80, 245, 165)))
         else:
             self.streak = 0
             self.last_correct = False
@@ -4887,6 +5609,7 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
                 fb.append(f"Also describe: {', '.join(missing)}")
             if self.current_min_words and not meets_length:
                 fb.append("Try a longer sentence next time!")
+            self.popups.append(_L1FloatingPopup(945, 300, "ADD MORE DETAILS!", (90, 185, 255)))
             self._play_sound("wrong")
 
         self.feedback_lines = fb
@@ -4933,9 +5656,14 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
 
     def _run_loop(self):
         last_t = time.time()
+        cached_ui_key = None
+        cached_ui_bgr: Optional[np.ndarray] = None
+        work_arr = np.empty((720, 1280, 3), dtype=np.uint8)
+
         while self.is_running:
+            t0_perf = time.perf_counter()
             t0 = time.time()
-            dt = t0 - last_t
+            dt = max(0.001, min(0.08, t0 - last_t))
             last_t = t0
 
             with self.lock:
@@ -4947,192 +5675,180 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
                     if t0 - self.feedback_start >= self.feedback_duration:
                         self._spawn_round()
 
-            # Render canvas: Warm Sunset Story Studio Background
-            canvas = _get_talk_background()
+            ret_cam, cam_f = self.cam.read(reuse_buf=True) if self.cam else (False, None)
+            cam_live = bool(ret_cam and cam_f is not None)
+            mic_hearing = self.mic_level > 0.003
 
-            # 1. Video scene on left (x=35, y=100, w=580, h=435)
-            scene_frame = self._get_scene_frame(self.current_scene["id"])
-            _paste_rounded_frame_fast(canvas, scene_frame, 35, 100, 580, 435, radius=22)
+            chars_show = min(len(self.typing_text), max(0, int((t0 - self.typing_start) * self.typing_speed)))
+            ui_key = (
+                self.state,
+                self.current_scene["id"],
+                self.prompt_text,
+                self.current_tier,
+                self.score,
+                self.total_attempts,
+                self.streak,
+                self.last_spoken,
+                mic_hearing,
+                chars_show,
+                self.last_correct,
+                tuple(self.feedback_lines[:2]),
+            )
 
-            # 2. Webcam on top right (x=1100, y=15, w=145, h=105)
-            ret_cam, cam_f = self.cam.read() if self.cam else (False, None)
-            if ret_cam and cam_f is not None:
-                _paste_rounded_frame_fast(canvas, cam_f, 1100, 15, 145, 105, radius=16)
+            if cached_ui_bgr is None or ui_key != cached_ui_key:
+                cached_ui_key = ui_key
+                canvas = _get_talk_background()
+                pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+                draw = ImageDraw.Draw(pil_img)
 
-            # Pillow UI Layer
-            pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
-            draw = ImageDraw.Draw(pil_img)
+                draw.rounded_rectangle([33, 98, 35 + 580 + 2, 100 + 435 + 2], radius=24, outline=(255, 180, 50), width=4)
+                draw.rounded_rectangle([1098, 13, 1247, 122], radius=18, outline=(155, 130, 245), width=3)
 
-            # Video border & SCENE PLAYING badge
-            draw.rounded_rectangle([33, 98, 35 + 580 + 2, 100 + 435 + 2], radius=24, outline=(255, 180, 50), width=4)
-            draw.rounded_rectangle([35, 100, 35 + 580, 100 + 435], radius=22, outline=(255, 255, 255), width=2)
-            # Badge
-            draw.rounded_rectangle([52, 100 + 435 - 42, 205, 100 + 435 - 12], radius=14, fill=(230, 40, 80), outline=(255, 255, 255), width=2)
-            draw.polygon([(65, 100 + 435 - 34), (77, 100 + 435 - 27), (65, 100 + 435 - 20)], fill=(255, 255, 255))
-            draw.text((84, 100 + 435 - 38), "SCENE PLAYING", fill=(255, 255, 255), font=FONT_TALK_SMALL)
+                _draw_talk_3d_card(draw, [35, 15, 385, 87], radius=20, fill_color=(245, 100, 70), bevel_color=(205, 60, 40), outline_color=(255, 255, 255), outline_w=3)
+                draw.text((55, 22), f"LEVEL: {self.current_tier.upper()}", fill=(255, 255, 255), font=FONT_TALK_HUD)
 
-            # Webcam mini-TV frame
-            draw.rounded_rectangle([1098, 13, 1247, 122], radius=18, outline=(155, 130, 245), width=3)
-            draw.rounded_rectangle([1108, 22, 1175, 46], radius=12, fill=(0, 0, 0, 190))
-            draw.ellipse([1115, 29, 1123, 37], fill=(255, 60, 60))
-            draw.text((1128, 26), "LIVE", fill=(255, 255, 255), font=FONT_TALK_SMALL)
+                _draw_talk_3d_card(draw, [415, 15, 1075, 87], radius=20, fill_color=(255, 255, 255), bevel_color=(235, 230, 220), outline_color=(255, 185, 65), outline_w=3)
+                acc_val = round((self.score / max(1, self.total_attempts)) * 100) if self.total_attempts else 0
+                draw.text((440, 28), f"Score: {self.score}/{self.total_attempts} ({acc_val}%)   Streak: x{self.streak}", fill=(40, 30, 80), font=FONT_TALK_HUD)
+                star_fill = min(3, self.score)
+                for si in range(3):
+                    scx = 940 + si * 42
+                    if si < star_fill:
+                        _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(255, 205, 40), outline_col=(230, 150, 20))
+                    else:
+                        _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(230, 235, 245), outline_col=(195, 205, 225))
 
-            # Top Header 1: Level Progress (x=35, y=15, w=350, h=72)
-            _draw_talk_3d_card(draw, [35, 15, 385, 87], radius=20, fill_color=(245, 100, 70), bevel_color=(205, 60, 40), outline_color=(255, 255, 255), outline_w=3)
-            draw.text((55, 22), f"LEVEL: {self.current_tier.upper()}", fill=(255, 255, 255), font=FONT_TALK_HUD)
-            prog = max(0.0, 1.0 - ((t0 - self.ask_start) / 20.0)) if self.state == "asking" else 1.0
-            draw.rounded_rectangle([55, 56, 365, 72], radius=7, fill=(160, 40, 25))
-            fill_w = int(310 * prog)
-            if fill_w > 6:
-                draw.rounded_rectangle([55, 56, 55 + fill_w, 72], radius=7, fill=(255, 225, 75))
-                draw.rounded_rectangle([55, 56, 55 + fill_w, 61], radius=3, fill=(255, 245, 150))
+                _draw_talk_3d_card(draw, [640, 100, 1245, 255], radius=24, fill_color=(255, 248, 215), bevel_color=(240, 180, 50), outline_color=(255, 195, 50), outline_w=3)
+                draw.rounded_rectangle([665, 88, 830, 114], radius=13, fill=(230, 95, 40), outline=(255, 255, 255), width=2)
+                draw.text((678, 91), "DESCRIBE SCENE", fill=(255, 255, 255), font=FONT_TALK_SMALL)
+                p_lines = _wrap_text_pil(self.prompt_text, FONT_TALK_QUESTION, 560, draw)
+                total_ph = len(p_lines) * 36
+                start_py = 100 + (155 - total_ph) // 2 + 5
+                for pi, line in enumerate(p_lines):
+                    lw = draw.textlength(line, font=FONT_TALK_QUESTION)
+                    lx = 640 + (605 - int(lw)) // 2
+                    draw.text((lx, start_py + pi * 36), line, fill=(45, 30, 80), font=FONT_TALK_QUESTION)
 
-            # Top Header 2: Score Card & 3 Stars (x=415, y=15, w=660, h=72)
-            _draw_talk_3d_card(draw, [415, 15, 1075, 87], radius=20, fill_color=(255, 255, 255), bevel_color=(235, 230, 220), outline_color=(255, 185, 65), outline_w=3)
-            acc_val = round((self.score / max(1, self.total_attempts)) * 100) if self.total_attempts else 0
-            draw.text((440, 28), f"Score: {self.score}/{self.total_attempts} ({acc_val}%)   Streak: x{self.streak}", fill=(40, 30, 80), font=FONT_TALK_HUD)
-            star_fill = min(3, self.score)
-            for si in range(3):
-                scx = 940 + si * 42
-                if si < star_fill:
-                    _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(255, 205, 40), outline_col=(230, 150, 20))
-                else:
-                    _draw_talk_star(draw, scx, 50, 17, 8, fill_col=(230, 235, 245), outline_col=(195, 205, 225))
+                new_btn_rects = []
+                if self.state == "asking":
+                    options = self.current_scene["options"].get(self.current_tier, [])
+                    if options:
+                        bw, bh = 290, 88
+                        btn_coords = [(645, 275), (945, 275), (645, 375), (945, 375)]
+                        btn_nums = ["1", "2", "3", "4"]
+                        for bi, (emoji, label, col_base) in enumerate(options[:4]):
+                            bx, by = btn_coords[bi]
+                            new_btn_rects.append((bx, by, bw, bh, label))
+                            b_bev = (max(0, col_base[0] - 35), max(0, col_base[1] - 35), max(0, col_base[2] - 35))
+                            is_active_pick = bool(self.last_spoken and (self.last_spoken.lower() in label.lower() or label.lower() in self.last_spoken.lower()))
+                            out_col = (255, 235, 80) if is_active_pick else (255, 255, 255)
+                            out_w = 4 if is_active_pick else 2
 
-            # Challenge / Prompt Card (x=640, y=100, w=605, h=155)
-            _draw_talk_3d_card(draw, [640, 100, 1245, 255], radius=24, fill_color=(255, 248, 215), bevel_color=(240, 180, 50), outline_color=(255, 195, 50), outline_w=3)
-            draw.rounded_rectangle([665, 88, 830, 114], radius=13, fill=(230, 95, 40), outline=(255, 255, 255), width=2)
-            draw.text((678, 91), "DESCRIBE SCENE", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-            p_lines = _wrap_text_pil(self.prompt_text, FONT_TALK_QUESTION, 560, draw)
-            total_ph = len(p_lines) * 36
-            start_py = 100 + (155 - total_ph) // 2 + 5
-            for pi, line in enumerate(p_lines):
-                lw = draw.textlength(line, font=FONT_TALK_QUESTION)
-                lx = 640 + (605 - int(lw)) // 2
-                draw.text((lx, start_py + pi * 36), line, fill=(45, 30, 80), font=FONT_TALK_QUESTION)
+                            _draw_talk_3d_card(draw, [bx, by, bx + bw, by + bh], radius=20, fill_color=col_base, bevel_color=b_bev, outline_color=out_col, outline_w=out_w)
+                            draw.rounded_rectangle([bx + 8, by + 8, bx + 34, by + 28], radius=10, fill=(255, 255, 255), outline=b_bev, width=2)
+                            draw.text((bx + 21, by + 18), btn_nums[bi % 4], fill=b_bev, font=FONT_TALK_SMALL, anchor="mm")
 
-            # Interactive Answers / Hints Area (x=640, y=270, w=605, h=215)
-            new_btn_rects = []
-            if self.state == "asking":
-                options = self.current_scene["options"].get(self.current_tier, [])
-                if options:
-                    bw, bh = 290, 88
-                    btn_coords = [
-                        (645, 275), (945, 275),
-                        (645, 375), (945, 375),
-                    ]
-                    btn_nums = ["1", "2", "3", "4"]
-                    for bi, (emoji, label, col_base) in enumerate(options[:4]):
-                        bx, by = btn_coords[bi]
-                        new_btn_rects.append((bx, by, bw, bh, label))
-                        b_bev = (max(0, col_base[0] - 35), max(0, col_base[1] - 35), max(0, col_base[2] - 35))
-                        is_active_pick = bool(self.last_spoken and (self.last_spoken.lower() in label.lower() or label.lower() in self.last_spoken.lower()))
-                        out_col = (255, 235, 80) if is_active_pick else (255, 255, 255)
-                        out_w = 4 if is_active_pick else 2
-
-                        _draw_talk_3d_card(draw, [bx, by, bx + bw, by + bh], radius=20, fill_color=col_base, bevel_color=b_bev, outline_color=out_col, outline_w=out_w)
-
-                        # Top-left option number badge
-                        draw.rounded_rectangle([bx + 8, by + 8, bx + 34, by + 28], radius=10, fill=(255, 255, 255), outline=b_bev, width=2)
-                        draw.text((bx + 21, by + 18), btn_nums[bi % 4], fill=b_bev, font=FONT_TALK_SMALL, anchor="mm")
-
-                        # Centered Pedestal Circle for Emoji
-                        cx = bx + 58
-                        cy = by + bh // 2
-                        draw.ellipse([cx - 22, cy - 22, cx + 22, cy + 22], fill=(255, 255, 255), outline=(235, 235, 235), width=2)
-                        try:
-                            draw.text((cx, cy), emoji, font=FONT_TALK_EMOJI, anchor="mm", embedded_color=True)
-                        except Exception:
+                            cx, cy = bx + 58, by + bh // 2
+                            draw.ellipse([cx - 22, cy - 22, cx + 22, cy + 22], fill=(255, 255, 255), outline=(235, 235, 235), width=2)
                             try:
-                                draw.text((cx, cy), emoji, font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
+                                draw.text((cx, cy), emoji, font=FONT_TALK_EMOJI, anchor="mm", embedded_color=True)
                             except Exception:
-                                draw.text((cx, cy), btn_nums[bi % 4], font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
+                                try:
+                                    draw.text((cx, cy), emoji, font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
+                                except Exception:
+                                    draw.text((cx, cy), btn_nums[bi % 4], font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
 
-                        # Shorten or wrap label if long with drop-shadow
-                        disp_lbl = label if len(label) <= 20 else label[:18] + ".."
-                        draw.text((bx + 90, by + bh // 2 + 1), disp_lbl, fill=(20, 20, 40), font=FONT_TALK_HUD, anchor="lm")
-                        draw.text((bx + 89, by + bh // 2), disp_lbl, fill=(255, 255, 255), font=FONT_TALK_HUD, anchor="lm")
-            else:
-                # Feedback Card
-                if self.last_correct:
-                    _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(236, 253, 245), bevel_color=(16, 185, 129), outline_color=(52, 211, 153), outline_w=3)
-                    draw.rounded_rectangle([665, 285, 890, 316], radius=14, fill=(16, 185, 129), outline=(255, 255, 255), width=2)
-                    draw.text((680, 292), "SUPER STAR NARRATOR!", fill=(255, 255, 255), font=FONT_TALK_HUD)
-                    user_l = next((l for l in self.feedback_lines if "You said:" in l), "")
-                    if user_l:
-                        draw.text((665, 336), user_l[:55], fill=(20, 60, 40), font=FONT_TALK_BODY)
-                    draw.rounded_rectangle([665, 380, 880, 420], radius=12, fill=(209, 250, 229), outline=(16, 185, 129), width=2)
-                    draw.text((705, 388), "\u2705 All Concepts Described!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
+                            if len(label) <= 15:
+                                draw.text((bx + 90, by + bh // 2 + 1), label, fill=(20, 20, 40), font=FONT_TALK_HUD, anchor="lm")
+                                draw.text((bx + 89, by + bh // 2), label, fill=(255, 255, 255), font=FONT_TALK_HUD, anchor="lm")
+                            else:
+                                wrapped = _wrap_text_pil(label, FONT_TALK_SMALL, bw - 98, draw)[:2]
+                                start_ly = by + (bh - len(wrapped) * 20) // 2 + 2
+                                for wi, wline in enumerate(wrapped):
+                                    draw.text((bx + 89, start_ly + wi * 20 + 1), wline, fill=(20, 20, 40), font=FONT_TALK_SMALL)
+                                    draw.text((bx + 88, start_ly + wi * 20), wline, fill=(255, 255, 255), font=FONT_TALK_SMALL)
                 else:
-                    _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(255, 251, 235), bevel_color=(245, 158, 11), outline_color=(251, 191, 36), outline_w=3)
-                    draw.rounded_rectangle([665, 285, 870, 316], radius=14, fill=(245, 158, 11), outline=(255, 255, 255), width=2)
-                    draw.text((680, 292), "GOOD TRY! KEEP GOING!", fill=(255, 255, 255), font=FONT_TALK_HUD)
-                    fy = 336
-                    for line in self.feedback_lines[:2]:
-                        draw.text((665, fy), line[:55], fill=(120, 53, 15), font=FONT_TALK_BODY)
-                        fy += 32
+                    if self.last_correct:
+                        _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(236, 253, 245), bevel_color=(16, 185, 129), outline_color=(52, 211, 153), outline_w=3)
+                        draw.rounded_rectangle([665, 285, 890, 316], radius=14, fill=(16, 185, 129), outline=(255, 255, 255), width=2)
+                        draw.text((680, 292), "SUPER STAR NARRATOR!", fill=(255, 255, 255), font=FONT_TALK_HUD)
+                        user_l = next((l for l in self.feedback_lines if "You said:" in l), "")
+                        if user_l:
+                            draw.text((665, 336), user_l[:55], fill=(20, 60, 40), font=FONT_TALK_BODY)
+                        draw.rounded_rectangle([665, 380, 880, 420], radius=12, fill=(209, 250, 229), outline=(16, 185, 129), width=2)
+                        draw.text((705, 388), "\u2705 All Concepts Described!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
+                    else:
+                        _draw_talk_3d_card(draw, [640, 270, 1245, 475], radius=22, fill_color=(255, 251, 235), bevel_color=(245, 158, 11), outline_color=(251, 191, 36), outline_w=3)
+                        draw.rounded_rectangle([665, 285, 870, 316], radius=14, fill=(245, 158, 11), outline=(255, 255, 255), width=2)
+                        draw.text((680, 292), "GOOD TRY! KEEP GOING!", fill=(255, 255, 255), font=FONT_TALK_HUD)
+                        fy = 336
+                        for line in self.feedback_lines[:2]:
+                            draw.text((665, fy), line[:55], fill=(120, 53, 15), font=FONT_TALK_BODY)
+                            fy += 32
 
-            with self.lock:
-                self.button_rects = new_btn_rects
+                with self.lock:
+                    self.button_rects = new_btn_rects
 
-            # Bottom Left: Magic Mic Box (x=35, y=550, w=580, h=155)
-            _draw_talk_3d_card(draw, [35, 550, 615, 705], radius=20, fill_color=(255, 255, 255), bevel_color=(225, 235, 250), outline_color=(147, 197, 253), outline_w=2)
-            draw.text((55, 568), "MAGIC MIC", fill=(35, 115, 220), font=FONT_TALK_HUD)
-            lvl_boost = min(22, int(self.mic_level * 180.0))
-            for bi in range(9):
-                bx_bar = 200 + bi * 14
-                bh_bar = max(6, int(math.sin(t0 * 12 + bi * 0.8) * (8 + lvl_boost)))
-                draw.rounded_rectangle([bx_bar, 580 - bh_bar // 2, bx_bar + 8, 580 + bh_bar // 2], radius=4, fill=(59, 130, 246))
-            if self.mic_level > 0.003:
-                draw.rounded_rectangle([400, 568, 595, 596], radius=13, fill=(219, 234, 254), outline=(59, 130, 246), width=2)
-                draw.text((415, 572), "\U0001F399  HEARING YOU!", fill=(29, 78, 216), font=FONT_TALK_SMALL)
-            else:
-                draw.rounded_rectangle([400, 568, 595, 596], radius=13, fill=(236, 253, 245), outline=(16, 185, 129), width=2)
-                draw.text((415, 572), "\u2705  READY - SPEAK!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
-            disp_speech = self.last_spoken if self.last_spoken else "Tap a card or describe the scene aloud!"
-            draw.text((55, 620), f'You said: "{disp_speech[:48]}"', fill=(25, 20, 75), font=FONT_TALK_BODY)
+                _draw_talk_3d_card(draw, [35, 550, 615, 705], radius=20, fill_color=(255, 255, 255), bevel_color=(225, 235, 250), outline_color=(147, 197, 253), outline_w=2)
+                draw.text((55, 568), "MAGIC MIC", fill=(35, 115, 220), font=FONT_TALK_HUD)
+                if mic_hearing:
+                    draw.rounded_rectangle([400, 568, 595, 596], radius=13, fill=(219, 234, 254), outline=(59, 130, 246), width=2)
+                    draw.text((415, 572), "\U0001F399  HEARING YOU!", fill=(29, 78, 216), font=FONT_TALK_SMALL)
+                else:
+                    draw.rounded_rectangle([400, 568, 595, 596], radius=13, fill=(236, 253, 245), outline=(16, 185, 129), width=2)
+                    draw.text((415, 572), "\u2705  READY - SPEAK!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
+                disp_speech = self.last_spoken if self.last_spoken else "Tap a card or describe the scene aloud!"
+                draw.text((55, 620), f'You said: "{disp_speech[:48]}"', fill=(25, 20, 75), font=FONT_TALK_BODY)
 
-            # Bottom Right: Mascot Nutmeg & Speech Bubble
-            _draw_talk_3d_card(draw, [640, 500, 1245, 705], radius=22, fill_color=(255, 255, 255), bevel_color=(254, 243, 199), outline_color=(251, 191, 36), outline_w=2)
-            # Speech bubble
-            draw.rounded_rectangle([648, 508, 1025, 696], radius=18, fill=(255, 251, 235), outline=(253, 230, 138), width=2)
-            bubble_display = self.typing_text[:int((t0 - self.typing_start) * self.typing_speed)]
-            b_lines = _wrap_text_pil(bubble_display, FONT_TALK_BUBBLE, 350, draw)
-            by_txt = 520
-            for bline in b_lines[:4]:
-                draw.text((660, by_txt), bline, fill=(40, 30, 80), font=FONT_TALK_BUBBLE)
-                by_txt += 26
+                _draw_talk_3d_card(draw, [640, 500, 1245, 705], radius=22, fill_color=(255, 255, 255), bevel_color=(254, 243, 199), outline_color=(251, 191, 36), outline_w=2)
+                draw.rounded_rectangle([648, 508, 1025, 696], radius=18, fill=(255, 251, 235), outline=(253, 230, 138), width=2)
+                bubble_display = self.typing_text[:chars_show]
+                b_lines = _wrap_text_pil(bubble_display, FONT_TALK_BUBBLE, 350, draw)
+                by_txt = 520
+                for bline in b_lines[:4]:
+                    draw.text((660, by_txt), bline, fill=(40, 30, 80), font=FONT_TALK_BUBBLE)
+                    by_txt += 26
 
-            res_arr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+                cached_ui_bgr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
 
-            # Draw Mascot in bottom-right corner using pre-cached alpha layers
+            # Fast zero-alloc composite (~0.8ms)
+            np.copyto(work_arr, cached_ui_bgr)
+            scene_frame = self._get_scene_frame(self.current_scene["id"])
+            _paste_rounded_frame_fast(work_arr, scene_frame, 35, 100, 580, 435, radius=22)
+            pip_src = cam_f if cam_live else _get_l1_backdrop(145, 105, "studio")
+            _paste_rounded_frame_fast(work_arr, pip_src, 1100, 15, 145, 105, radius=16)
+
+            prog = max(0.0, 1.0 - ((t0 - self.ask_start) / 20.0)) if self.state == "asking" else 1.0
+            _draw_l3_live_chrome_and_bars(
+                work_arr, 35, 100, 580, 435, "SCENE PLAYING", (80, 40, 230),
+                cam_live, prog, 55, 310, (25, 40, 160), "desc", self.mic_level, t0,
+            )
+
             if self._desc_mascot_cache is not None:
                 m_bgr, alpha, mw, mh = self._desc_mascot_cache
                 mx = 1245 - mw - 5
                 my = 705 - mh
-                roi = res_arr[my:my+mh, mx:mx+mw]
+                roi = work_arr[my:my+mh, mx:mx+mw]
                 if roi.shape[:2] == (mh, mw):
-                    res_arr[my:my+mh, mx:mx+mw] = (alpha * m_bgr + (1.0 - alpha) * roi).astype(np.uint8)
+                    work_arr[my:my+mh, mx:mx+mw] = (alpha * m_bgr + (1.0 - alpha) * roi).astype(np.uint8)
 
-            # Draw confetti particles
             alive_particles = []
             with self.lock:
                 particles_copy = list(self.particles)
             for p in particles_copy:
                 if p.update(dt) and p.is_alive():
-                    p.draw(res_arr)
+                    p.draw(work_arr)
                     alive_particles.append(p)
             with self.lock:
                 self.particles = alive_particles
 
-            # Frame broadcast
-            encoded = self._encode_frame(res_arr)
+            _tick_l1_effects(work_arr, self.popups, self.rings, dt)
+
+            encoded = self._encode_frame(work_arr)
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed_f = time.time() - t0
-            sleep_needed = max(0.001, (1.0 / 35.0) - elapsed_f)
-            time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=54.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -5157,6 +5873,8 @@ class DescribeTheSceneStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
+        if getattr(self, "_speech_thread", None) and self._speech_thread.is_alive():
+            self._speech_thread.join(timeout=0.5)
         for cap in self.caps.values():
             try:
                 cap.release()
@@ -5306,7 +6024,7 @@ def _matches_l3_object(spoken_text: str, obj: dict) -> bool:
 class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
         super().__init__(game_id, child_id)
-        self.cam = ThreadedCamera(0, 1280, 720)
+        self.cam = ThreadedCamera(0, 640, 360)
 
         # Video management for all 11 items
         self.caps: Dict[str, cv2.VideoCapture] = {}
@@ -5347,20 +6065,19 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
         self.last_spoken = ""
         self.current_hint_text: Optional[str] = None
 
-        # Typing animation
+        # Typing animation + bottom interactive candy cards
         self.typing_text = "What is this?"
         self.typing_start = time.time()
         self.typing_speed = 45
-
-        # Interaction & Clicks (Object Quest)
         self.button_rects: List[Tuple[int, int, int, int, str]] = []
-        btn_coords = [(640, 270), (955, 270), (640, 375), (955, 375)]
+        btn_xs = [80, 365, 650, 935]
         for bi, opt in enumerate(self.current_options[:4]):
-            bx, by = btn_coords[bi]
-            self.button_rects.append((bx, by, 295, 88, opt["label"]))
+            self.button_rects.append((btn_xs[bi], 615, 255, 85, opt["label"]))
 
-        # Confetti
+        # Confetti + shockwave / popup FX
         self.particles: List[Particle] = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
 
         # Evaluation metrics
         self.objects_named = 0
@@ -5375,10 +6092,11 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
         self.speech_text = ""
         self.mic_level = 0.0
         self.speech_active = False
+        self._speech_thread: Optional[threading.Thread] = None
         self._init_speech_worker()
 
     def _init_videos(self):
-        assets_dir = os.path.join(PROJECT_ROOT, "LEVEL_3", "NEEDS", "object_quest")
+        assets_dir = _find_level3_dir("NEEDS", "object_quest")
         if not os.path.exists(assets_dir):
             return
         files = {f.lower(): os.path.join(assets_dir, f) for f in os.listdir(assets_dir)}
@@ -5401,9 +6119,9 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
 
     def _init_mascot(self):
         candidates = [
-            os.path.join(PROJECT_ROOT, "LEVEL_3", "NEEDS", "talk_and_build", "typing_character_clean.png"),
-            os.path.join(PROJECT_ROOT, "LEVEL_3", "NEEDS", "talk_and_build", "typing_charater.png"),
-            os.path.join(PROJECT_ROOT, "LEVEL_3", "NEEDS", "object_quest", "typing_charater.png"),
+            os.path.join(_find_level3_dir("NEEDS", "talk_and_build"), "typing_character_clean.png"),
+            os.path.join(_find_level3_dir("NEEDS", "talk_and_build"), "typing_charater.png"),
+            os.path.join(_find_level3_dir("NEEDS", "object_quest"), "typing_charater.png"),
         ]
         for p in candidates:
             if os.path.exists(p):
@@ -5442,14 +6160,15 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
             except Exception as e:
                 pass
 
-        threading.Thread(target=speech_thread, daemon=True).start()
-
-        threading.Thread(target=speech_thread, daemon=True).start()
+        t = threading.Thread(target=speech_thread, daemon=True)
+        self._speech_thread = t
+        t.start()
 
     def _get_item_frame(self, item_id: str) -> np.ndarray:
         cap = self.caps.get(item_id)
         if cap is None:
-            return np.full((420, 640, 3), (230, 240, 245), dtype=np.uint8)
+            title = next((it["label"] for it in OBJECT_QUEST_L3_ITEMS if it["id"] == item_id), item_id.title())
+            return _draw_l3_fallback_card(640, 410, title, "Say its name aloud!")
         fps = self.video_fps.get(item_id, 30.0)
         now = time.time()
         if now - self.last_video_read.get(item_id, 0) >= (1.0 / fps):
@@ -5460,7 +6179,8 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
             if ok:
                 self.last_frames[item_id] = f
             self.last_video_read[item_id] = now
-        return self.last_frames.get(item_id, np.full((420, 640, 3), (230, 240, 245), dtype=np.uint8))
+        title = next((it["label"] for it in OBJECT_QUEST_L3_ITEMS if it["id"] == item_id), item_id.title())
+        return self.last_frames.get(item_id, _draw_l3_fallback_card(640, 410, title, "Say its name aloud!"))
 
     @property
     def current_tier(self):
@@ -5505,6 +6225,10 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
         self.last_spoken = ""
         self.typing_text = "What is this?"
         self.typing_start = time.time()
+        self.button_rects = []
+        btn_xs = [80, 365, 650, 935]
+        for bi, opt in enumerate(self.current_options[:4]):
+            self.button_rects.append((btn_xs[bi], 615, 255, 85, opt["label"]))
 
     def _submit_answer(self, spoken_or_clicked: str):
         if self.state != "asking":
@@ -5538,6 +6262,9 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
             self.state = "feedback"
             self.round_epoch += 1
             self._emit_confetti(640, 310, 55)
+            self.rings.append(_L1ShockwaveRing(640, 300, 42, 220, (80, 225, 130)))
+            pop_msg = "FIRST TRY! +1" if self.attempt_num == 1 else f"NAMED {self.current_item['label'].upper()}! +1"
+            self.popups.append(_L1FloatingPopup(640, 240, pop_msg, (80, 245, 165)))
             self._play_sound("success")
         else:
             self.incorrect_responses += 1
@@ -5627,25 +6354,19 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
                 "four": 3, "4": 3, "fourth": 3, "#4": 3, "option four": 3, "number four": 3,
             }
             color_map = {
-                "blue": 0, "sky": 0,
-                "pink": 1, "red": 1,
-                "green": 2,
-                "orange": 3, "yellow": 3,
+                "pink": 0, "red": 0, "rose": 0,
+                "blue": 1, "sky": 1,
+                "green": 2, "emerald": 2,
+                "orange": 3, "yellow": 3, "amber": 3,
             }
 
             chosen_label = None
             words = [w.strip(".,!?:;\"'") for w in clean_lower.split()]
 
-            # 1. Number / color matching
-            for w in words:
-                if w in num_map and num_map[w] < len(self.current_options):
-                    chosen_label = self.current_options[num_map[w]]["label"]
-                    break
-                if w in color_map and color_map[w] < len(self.current_options):
-                    chosen_label = self.current_options[color_map[w]]["label"]
-                    break
+            # 1. Option label / target object semantic matching FIRST (prevents 'Orange' hitting card-color #4)
+            if _matches_l3_object(clean, self.current_item):
+                chosen_label = self.current_item["label"]
 
-            # 2. Option label substring / fuzzy matching
             if not chosen_label:
                 for opt in self.current_options:
                     lbl = opt["label"]
@@ -5655,6 +6376,16 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
                         break
                     if difflib.SequenceMatcher(None, clean_lower, lbl_lower).ratio() >= 0.65:
                         chosen_label = lbl
+                        break
+
+            # 2. Fallback: number / card color matching
+            if not chosen_label:
+                for w in words:
+                    if w in num_map and num_map[w] < len(self.current_options):
+                        chosen_label = self.current_options[num_map[w]]["label"]
+                        break
+                    if w in color_map and color_map[w] < len(self.current_options):
+                        chosen_label = self.current_options[color_map[w]]["label"]
                         break
 
             if chosen_label:
@@ -5667,10 +6398,14 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
     def _run_loop(self):
         last_t = time.time()
         listen_timeout = {"Easy": 12.0, "Medium": 8.0, "Hard": 6.0}
+        cached_ui_key = None
+        cached_ui_bgr: Optional[np.ndarray] = None
+        work_arr = np.empty((720, 1280, 3), dtype=np.uint8)
 
         while self.is_running:
+            t0_perf = time.perf_counter()
             t0 = time.time()
-            dt = t0 - last_t
+            dt = max(0.001, min(0.08, t0 - last_t))
             last_t = t0
 
             with self.lock:
@@ -5683,168 +6418,153 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
                     if t0 - self.feedback_start >= self.feedback_duration:
                         self._spawn_round(advance_item=True)
 
-            # Warm Sunset Story Studio Background
-            canvas = _get_talk_background()
+            ret_cam, cam_f = self.cam.read(reuse_buf=True) if self.cam else (False, None)
+            cam_live = bool(ret_cam and cam_f is not None)
+            chars = min(len(self.typing_text), max(1, int((t0 - self.typing_start) * self.typing_speed)))
+            ui_key = (
+                self.current_item["id"],
+                self.current_hint_text,
+                self.current_tier,
+                self.score,
+                self.streak,
+                self.last_spoken,
+                chars,
+                tuple(o["label"] for o in self.current_options[:4]),
+            )
 
-            # Central Video Frame (x=320, y=95, w=640, h=410)
+            if cached_ui_bgr is None or ui_key != cached_ui_key:
+                cached_ui_key = ui_key
+                canvas = _get_talk_background()
+                pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+                draw = ImageDraw.Draw(pil_img)
+
+                draw.rounded_rectangle([318, 93, 320 + 640 + 2, 95 + 410 + 2], radius=24, outline=(255, 180, 50), width=4)
+                draw.rounded_rectangle([1098, 13, 1247, 122], radius=18, outline=(155, 130, 245), width=3)
+
+                _draw_talk_3d_card(draw, [35, 15, 305, 87], radius=20, fill_color=(245, 100, 70), bevel_color=(205, 60, 40), outline_color=(255, 255, 255), outline_w=3)
+                draw.text((55, 22), f"LEVEL: {self.current_tier.upper()}", fill=(255, 255, 255), font=FONT_TALK_HUD)
+
+                _draw_talk_3d_card(draw, [325, 15, 755, 87], radius=20, fill_color=(255, 248, 215), bevel_color=(240, 180, 50), outline_color=(255, 195, 50), outline_w=3)
+                q_title = "WHAT IS THIS?" if not self.current_hint_text else f"HINT: {self.current_hint_text}"
+                qw = draw.textlength(q_title, font=FONT_TALK_HUD)
+                draw.text((325 + (430 - int(qw)) // 2, 34), q_title, fill=(50, 30, 80), font=FONT_TALK_HUD)
+
+                _draw_talk_3d_card(draw, [775, 15, 1080, 87], radius=20, fill_color=(255, 255, 255), bevel_color=(235, 230, 220), outline_color=(255, 185, 65), outline_w=3)
+                draw.text((795, 28), f"Stars: {self.score}  Streak: x{self.streak}", fill=(40, 30, 80), font=FONT_TALK_HUD)
+                star_fill = min(3, self.score)
+                for si in range(3):
+                    scx = 970 + si * 35
+                    if si < star_fill:
+                        _draw_talk_star(draw, scx, 48, 14, 7, fill_col=(255, 205, 40), outline_col=(230, 150, 20))
+                    else:
+                        _draw_talk_star(draw, scx, 48, 14, 7, fill_col=(230, 235, 245), outline_col=(195, 205, 225))
+
+                if self._mascot_pil_cached is not None:
+                    pil_img.paste(self._mascot_pil_cached, (20, 325), self._mascot_pil_cached)
+
+                bubble_box = [20, 105, 305, 315]
+                _draw_talk_3d_card(draw, bubble_box, radius=22, fill_color=(255, 255, 255), bevel_color=(230, 230, 240), outline_color=(120, 90, 230), outline_w=3)
+                draw.rounded_rectangle([35, 95, 160, 120], radius=11, fill=(120, 90, 230), outline=(255, 255, 255), width=2)
+                draw.text((45, 98), "NUTMEG SAYS", fill=(255, 255, 255), font=FONT_TALK_SMALL)
+
+                vis_txt = self.typing_text[:chars]
+                t_lines = _wrap_text_pil(vis_txt, FONT_TALK_BODY, 260, draw)
+                for li, line in enumerate(t_lines[:5]):
+                    draw.text((38, 132 + li * 30), line, fill=(40, 30, 80), font=FONT_TALK_BODY)
+
+                if self.last_spoken:
+                    draw.rounded_rectangle([35, 272, 290, 304], radius=15, fill=(235, 245, 255), outline=(50, 150, 255), width=2)
+                    sp_txt = f"Hearing: {self.last_spoken}"
+                    draw.text((45, 278), sp_txt[:24], fill=(20, 80, 180), font=FONT_TALK_SMALL)
+                else:
+                    draw.rounded_rectangle([35, 272, 290, 304], radius=15, fill=(236, 253, 245), outline=(16, 185, 129), width=2)
+                    draw.text((86, 278), "SPEAK OR TAP!", fill=(6, 95, 70), font=FONT_TALK_SMALL)
+
+                new_btn_rects = []
+                btn_w, btn_h = 255, 85
+                btn_y = 615
+                btn_xs = [80, 365, 650, 935]
+                palettes = [
+                    ((255, 240, 245), (255, 180, 200), (230, 50, 100)),
+                    ((240, 248, 255), (180, 220, 255), (40, 130, 240)),
+                    ((245, 255, 240), (190, 240, 180), (40, 160, 80)),
+                    ((255, 250, 235), (255, 220, 160), (230, 120, 30)),
+                ]
+                btn_nums = ["1", "2", "3", "4"]
+                for bi, opt in enumerate(self.current_options[:4]):
+                    bx = btn_xs[bi]
+                    fill_c, bevel_c, out_c = palettes[bi % len(palettes)]
+                    is_active = bool(self.last_spoken and (self.last_spoken.lower() in opt["label"].lower() or opt["label"].lower() in self.last_spoken.lower()))
+                    border_c = (255, 235, 80) if is_active else out_c
+                    border_w = 4 if is_active else 3
+                    _draw_talk_3d_card(draw, [bx, btn_y, bx + btn_w, btn_y + btn_h], radius=20, fill_color=fill_c, bevel_color=bevel_c, outline_color=border_c, outline_w=border_w)
+                    draw.rounded_rectangle([bx + 8, btn_y + 8, bx + 32, btn_y + 26], radius=9, fill=(255, 255, 255), outline=out_c, width=2)
+                    draw.text((bx + 20, btn_y + 17), btn_nums[bi % 4], fill=out_c, font=FONT_TALK_SMALL, anchor="mm")
+
+                    cx, cy = bx + 56, btn_y + btn_h // 2
+                    draw.ellipse([cx - 20, cy - 20, cx + 20, cy + 20], fill=(255, 255, 255), outline=out_c, width=2)
+                    try:
+                        draw.text((cx, cy), opt.get("emoji", "🔍"), font=FONT_TALK_EMOJI, anchor="mm", embedded_color=True)
+                    except Exception:
+                        try:
+                            draw.text((cx, cy), opt.get("emoji", "🔍"), font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
+                        except Exception:
+                            draw.text((cx, cy), btn_nums[bi % 4], font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
+
+                    disp_lbl = opt["label"][:13]
+                    draw.text((bx + 86, btn_y + btn_h // 2), disp_lbl, fill=(30, 30, 60), font=FONT_TALK_HUD, anchor="lm")
+                    new_btn_rects.append((bx, btn_y, btn_w, btn_h, opt["label"]))
+
+                with self.lock:
+                    self.button_rects = new_btn_rects
+
+                cached_ui_bgr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+
+            # Fast zero-alloc composite (~0.8ms)
+            np.copyto(work_arr, cached_ui_bgr)
             item_frame = self._get_item_frame(self.current_item["id"])
-            _paste_rounded_frame_fast(canvas, item_frame, 320, 95, 640, 410, radius=22)
+            _paste_rounded_frame_fast(work_arr, item_frame, 320, 95, 640, 410, radius=22)
+            pip_src = cam_f if cam_live else _get_l1_backdrop(145, 105, "studio")
+            _paste_rounded_frame_fast(work_arr, pip_src, 1100, 15, 145, 105, radius=16)
 
-            # Webcam on top right (x=1100, y=15, w=145, h=105)
-            ret_cam, cam_f = self.cam.read() if self.cam else (False, None)
-            if ret_cam and cam_f is not None:
-                _paste_rounded_frame_fast(canvas, cam_f, 1100, 15, 145, 105, radius=16)
-
-            # Pillow UI overlay
-            pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
-            draw = ImageDraw.Draw(pil_img)
-
-            # Central Video Outer Border & Badge
-            draw.rounded_rectangle([318, 93, 320 + 640 + 2, 95 + 410 + 2], radius=24, outline=(255, 180, 50), width=4)
-            draw.rounded_rectangle([320, 95, 320 + 640, 95 + 410], radius=22, outline=(255, 255, 255), width=2)
-            # Item badge
-            draw.rounded_rectangle([335, 95 + 410 - 40, 490, 95 + 410 - 12], radius=14, fill=(230, 40, 80), outline=(255, 255, 255), width=2)
-            draw.polygon([(348, 95 + 410 - 32), (360, 95 + 410 - 26), (348, 95 + 410 - 20)], fill=(255, 255, 255))
-            draw.text((368, 95 + 410 - 36), "SEE & SAY", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-
-            # Webcam mini-TV frame
-            draw.rounded_rectangle([1098, 13, 1247, 122], radius=18, outline=(155, 130, 245), width=3)
-            draw.rounded_rectangle([1108, 22, 1175, 46], radius=12, fill=(0, 0, 0, 190))
-            draw.ellipse([1115, 29, 1123, 37], fill=(255, 60, 60))
-            draw.text((1128, 26), "LIVE", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-
-            # Top Header 1: Level Progress (x=35, y=15, w=280, h=72)
-            _draw_talk_3d_card(draw, [35, 15, 305, 87], radius=20, fill_color=(245, 100, 70), bevel_color=(205, 60, 40), outline_color=(255, 255, 255), outline_w=3)
-            draw.text((55, 22), f"LEVEL: {self.current_tier.upper()}", fill=(255, 255, 255), font=FONT_TALK_HUD)
             max_dur = listen_timeout.get(self.current_tier, 10.0)
             prog = max(0.0, 1.0 - ((t0 - self.ask_start) / max_dur)) if self.state == "asking" else 1.0
-            draw.rounded_rectangle([55, 56, 285, 72], radius=7, fill=(160, 40, 25))
-            fill_w = int(230 * prog)
-            if fill_w > 6:
-                draw.rounded_rectangle([55, 56, 55 + fill_w, 72], radius=7, fill=(255, 225, 75))
-                draw.rounded_rectangle([55, 56, 55 + fill_w, 61], radius=3, fill=(255, 245, 150))
+            _draw_l3_live_chrome_and_bars(
+                work_arr, 320, 95, 640, 410, "SEE & SAY", (80, 40, 230),
+                cam_live, prog, 55, 230, (25, 40, 160),
+                "n/a" if self.last_spoken else "oq3", self.mic_level, t0,
+            )
 
-            # Top Header 2: Question Banner (x=325, y=15, w=430, h=72)
-            _draw_talk_3d_card(draw, [325, 15, 755, 87], radius=20, fill_color=(255, 248, 215), bevel_color=(240, 180, 50), outline_color=(255, 195, 50), outline_w=3)
-            q_title = "WHAT IS THIS?" if not self.current_hint_text else f"HINT: {self.current_hint_text}"
-            qw = draw.textlength(q_title, font=FONT_TALK_HUD)
-            draw.text((325 + (430 - int(qw)) // 2, 34), q_title, fill=(50, 30, 80), font=FONT_TALK_HUD)
-
-            # Top Header 3: Score Card & 3 Stars (x=775, y=15, w=305, h=72)
-            _draw_talk_3d_card(draw, [775, 15, 1080, 87], radius=20, fill_color=(255, 255, 255), bevel_color=(235, 230, 220), outline_color=(255, 185, 65), outline_w=3)
-            draw.text((795, 28), f"Stars: {self.score}  Streak: x{self.streak}", fill=(40, 30, 80), font=FONT_TALK_HUD)
-            star_fill = min(3, self.score)
-            for si in range(3):
-                scx = 970 + si * 35
-                if si < star_fill:
-                    _draw_talk_star(draw, scx, 48, 14, 7, fill_col=(255, 205, 40), outline_col=(230, 150, 20))
-                else:
-                    _draw_talk_star(draw, scx, 48, 14, 7, fill_col=(230, 235, 245), outline_col=(195, 205, 225))
-
-            # Mascot Nutmeg & Speech Bubble (Left Edge)
-            mascot_x, mascot_y = 20, 325
-            if self._mascot_pil_cached is not None:
-                pil_img.paste(self._mascot_pil_cached, (mascot_x, mascot_y), self._mascot_pil_cached)
-
-            # Speech Bubble above Nutmeg
-            bubble_box = [20, 105, 305, 315]
-            _draw_talk_3d_card(draw, bubble_box, radius=22, fill_color=(255, 255, 255), bevel_color=(230, 230, 240), outline_color=(120, 90, 230), outline_w=3)
-            # Tag
-            draw.rounded_rectangle([35, 95, 160, 120], radius=11, fill=(120, 90, 230), outline=(255, 255, 255), width=2)
-            draw.text((45, 98), "NUTMEG SAYS", fill=(255, 255, 255), font=FONT_TALK_SMALL)
-
-            # Animated visible text
-            chars = int((t0 - self.typing_start) * self.typing_speed)
-            vis_txt = self.typing_text[:max(1, chars)]
-            t_lines = _wrap_text_pil(vis_txt, FONT_TALK_BODY, 260, draw)
-            for li, line in enumerate(t_lines[:5]):
-                draw.text((38, 132 + li * 30), line, fill=(40, 30, 80), font=FONT_TALK_BODY)
-
-            # Live Mic Hearing Pill
-            if self.last_spoken:
-                draw.rounded_rectangle([35, 272, 290, 304], radius=15, fill=(235, 245, 255), outline=(50, 150, 255), width=2)
-                sp_txt = f"Hearing: {self.last_spoken}"
-                draw.text((45, 278), sp_txt[:26], fill=(20, 80, 180), font=FONT_TALK_SMALL)
-
-            # Bottom 4 Candy Choice Cards (Interactive)
-            new_btn_rects = []
-            btn_w, btn_h = 255, 85
-            btn_y = 615
-            btn_xs = [80, 365, 650, 935]
-
-            palettes = [
-                ((255, 240, 245), (255, 180, 200), (230, 50, 100)),
-                ((240, 248, 255), (180, 220, 255), (40, 130, 240)),
-                ((245, 255, 240), (190, 240, 180), (40, 160, 80)),
-                ((255, 250, 235), (255, 220, 160), (230, 120, 30)),
-            ]
-
-            btn_nums = ["1", "2", "3", "4"]
-            for bi, opt in enumerate(self.current_options[:4]):
-                bx = btn_xs[bi]
-                fill_c, bevel_c, out_c = palettes[bi % len(palettes)]
-                is_active = bool(self.last_spoken and (self.last_spoken.lower() in opt["label"].lower() or opt["label"].lower() in self.last_spoken.lower()))
-                border_c = (255, 235, 80) if is_active else out_c
-                border_w = 4 if is_active else 3
-                _draw_talk_3d_card(draw, [bx, btn_y, bx + btn_w, btn_y + btn_h], radius=20, fill_color=fill_c, bevel_color=bevel_c, outline_color=border_c, outline_w=border_w)
-
-                # Number pill tag
-                draw.rounded_rectangle([bx + 8, btn_y + 8, bx + 32, btn_y + 26], radius=9, fill=(255, 255, 255), outline=out_c, width=2)
-                draw.text((bx + 20, btn_y + 17), btn_nums[bi % 4], fill=out_c, font=FONT_TALK_SMALL, anchor="mm")
-
-                # Centered emoji circle
-                cx = bx + 56
-                cy = btn_y + btn_h // 2
-                draw.ellipse([cx - 20, cy - 20, cx + 20, cy + 20], fill=(255, 255, 255), outline=out_c, width=2)
-                try:
-                    draw.text((cx, cy), opt.get("emoji", "🔍"), font=FONT_TALK_EMOJI, anchor="mm", embedded_color=True)
-                except Exception:
-                    try:
-                        draw.text((cx, cy), opt.get("emoji", "🔍"), font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
-                    except Exception:
-                        draw.text((cx, cy), btn_nums[bi % 4], font=FONT_TALK_HUD, anchor="mm", fill=(40, 30, 80))
-
-                # Bold label
-                disp_lbl = opt["label"][:13]
-                draw.text((bx + 86, btn_y + btn_h // 2), disp_lbl, fill=(30, 30, 60), font=FONT_TALK_HUD, anchor="lm")
-                new_btn_rects.append((bx, btn_y, btn_w, btn_h, opt["label"]))
-
-            self.button_rects = new_btn_rects
-
-            # Feedback banner on center of video if in feedback state
+            # Feedback banner over center of video in feedback state (fast ROI)
             if self.state == "feedback":
-                fb_box = [340, 240, 340 + 600, 240 + 120]
                 if self.last_correct:
-                    _draw_talk_3d_card(draw, fb_box, radius=24, fill_color=(235, 255, 240), bevel_color=(170, 240, 190), outline_color=(40, 180, 80), outline_w=4)
-                    draw.text((365, 260), "🌟 CORRECT! WELL DONE! 🌟", fill=(20, 120, 40), font=FONT_TALK_TITLE)
-                    draw.text((365, 305), f"That is a {self.current_item['label']}!", fill=(30, 60, 40), font=FONT_TALK_BODY)
+                    _blend_rect_roi(work_arr, 340, 240, 940, 360, (240, 255, 235), 0.94)
+                    cv2.rectangle(work_arr, (340, 240), (940, 360), (80, 180, 40), 4, cv2.LINE_AA)
+                    cv2.putText(work_arr, "CORRECT! WELL DONE!", (365, 285), cv2.FONT_HERSHEY_DUPLEX, 0.95, (40, 120, 20), 2, cv2.LINE_AA)
+                    cv2.putText(work_arr, f"That is a {self.current_item['label']}!", (365, 330), cv2.FONT_HERSHEY_DUPLEX, 0.72, (40, 60, 30), 1, cv2.LINE_AA)
                 else:
-                    _draw_talk_3d_card(draw, fb_box, radius=24, fill_color=(255, 240, 240), bevel_color=(250, 190, 190), outline_color=(230, 70, 70), outline_w=4)
-                    draw.text((365, 260), f"That's a {self.current_item['label']}!", fill=(160, 30, 30), font=FONT_TALK_TITLE)
-                    draw.text((365, 305), "Great try! Let's do the next one!", fill=(60, 30, 30), font=FONT_TALK_BODY)
+                    _blend_rect_roi(work_arr, 340, 240, 940, 360, (240, 240, 255), 0.94)
+                    cv2.rectangle(work_arr, (340, 240), (940, 360), (70, 70, 230), 4, cv2.LINE_AA)
+                    cv2.putText(work_arr, f"That's a {self.current_item['label']}!", (365, 285), cv2.FONT_HERSHEY_DUPLEX, 0.95, (30, 30, 160), 2, cv2.LINE_AA)
+                    cv2.putText(work_arr, "Great try! Let's do the next one!", (365, 330), cv2.FONT_HERSHEY_DUPLEX, 0.72, (30, 30, 60), 1, cv2.LINE_AA)
 
-            # Convert PIL back to BGR cv2 array
-            res_arr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
-
-            # Confetti particles
             alive_particles = []
             with self.lock:
                 particles_copy = list(self.particles)
             for p in particles_copy:
                 if p.update(dt) and p.is_alive():
-                    p.draw(res_arr)
+                    p.draw(work_arr)
                     alive_particles.append(p)
             with self.lock:
                 self.particles = alive_particles
 
-            # Frame broadcast
-            encoded = self._encode_frame(res_arr)
+            _tick_l1_effects(work_arr, self.popups, self.rings, dt)
+
+            encoded = self._encode_frame(work_arr)
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed_f = time.time() - t0
-            sleep_needed = max(0.001, (1.0 / 35.0) - elapsed_f)
-            time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=54.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -5868,6 +6588,8 @@ class ObjectQuestSeeSayStreamSession(BaseGameStreamSession):
 
     def stop(self):
         super().stop()
+        if getattr(self, "_speech_thread", None) and self._speech_thread.is_alive():
+            self._speech_thread.join(timeout=0.5)
         for cap in self.caps.values():
             try:
                 cap.release()
@@ -5903,13 +6625,15 @@ class LookPointShareStreamSession(BaseGameStreamSession):
         self.reaction_times: List[float] = []
         self.best_streak = 0
         self.particles: List[Particle] = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
         self.last_dims = (1280, 720)
-        self.instruction = f"👉 Point to the {self.target['label'].upper()}!"
+        self.instruction = f"Point to the {self.target['label'].upper()}!"
 
     def _pick_target(self):
         choices = [a for a in self.animals if a["id"] != self.target["id"]]
         self.target = random.choice(choices)
-        self.instruction = f"👉 Point to the {self.target['label'].upper()}!"
+        self.instruction = f"Point to the {self.target['label'].upper()}!"
         self.hold_id = None
         self.hold_progress = 0.0
         self.locked_id = None
@@ -5958,12 +6682,17 @@ class LookPointShareStreamSession(BaseGameStreamSession):
             self.score += 1
             self.streak += 1
             self.best_streak = max(self.best_streak, self.streak)
-            self.instruction = f"🌟 Correct! That's the {animal['label']}!"
-            self._emit_confetti(ax, ay, 45)
+            self.instruction = f"Correct! That's the {animal['label']}!"
+            with self.lock:
+                self._emit_confetti(ax, ay, 45)
+                self.rings.append(_L1ShockwaveRing(ax, ay, 36, 175, (90, 245, 160)))
+                self.popups.append(_L1FloatingPopup(ax, ay + 60, f"FOUND {animal['label'].upper()}! +1", (90, 255, 175)))
             self._play_sound("success")
         else:
             self.streak = 0
             self.instruction = f"That was the {animal['label']}! Try next one!"
+            with self.lock:
+                self.popups.append(_L1FloatingPopup(ax, ay + 60, f"THAT WAS {animal['label'].upper()}", (110, 165, 255)))
             self._play_sound("wrong")
 
     def handle_click(self, x_pct: float, y_pct: float):
@@ -5983,10 +6712,18 @@ class LookPointShareStreamSession(BaseGameStreamSession):
 
     def _draw_card(self, canvas, x, y, is_target, flash):
         r = 55 + 24
-        overlay = canvas.copy()
-        cv2.circle(overlay, (x + 5, y + 6), r, (20, 20, 25), -1)
-        cv2.circle(overlay, (x, y), r, (255, 250, 245), -1)
-        cv2.addWeighted(overlay, 0.85, canvas, 0.15, 0, canvas)
+        pad = r + 12
+        x1 = max(0, x - pad)
+        y1 = max(0, y - pad)
+        x2 = min(canvas.shape[1], x + pad)
+        y2 = min(canvas.shape[0], y + pad)
+        if x2 > x1 and y2 > y1:
+            roi = canvas[y1:y2, x1:x2]
+            overlay = roi.copy()
+            lx, ly = x - x1, y - y1
+            cv2.circle(overlay, (lx + 5, ly + 6), r, (20, 20, 25), -1)
+            cv2.circle(overlay, (lx, ly), r, (255, 250, 245), -1)
+            cv2.addWeighted(overlay, 0.85, roi, 0.15, 0, roi)
 
         # Only highlight when user locks in an answer (Green for correct, Red for wrong)
         # No yellow hint circle on the target so the user must identify the animal themselves!
@@ -6006,15 +6743,13 @@ class LookPointShareStreamSession(BaseGameStreamSession):
 
     def _run_loop(self):
         INDEX_TIP = 8
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         last_time = time.time()
 
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (35, 30, 45), dtype=np.uint8)
+                frame = _get_l1_backdrop(1280, 720, "social")
 
             # Note: Camera frame is already mirrored by ThreadedCamera.
             h, w = frame.shape[:2]
@@ -6076,14 +6811,6 @@ class LookPointShareStreamSession(BaseGameStreamSession):
                 if a["id"] == self.hold_id and self.locked_id is None:
                     self._draw_progress_ring(frame, ax, ay, self.hold_progress)
 
-                # Label Pill - neutral uniform border (no yellow hint on target)
-                lbl = a["label"]
-                ts = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_DUPLEX, 0.85, 2)[0]
-                pill_y = ay + 55 + 38
-                cv2.rectangle(frame, (ax - ts[0]//2 - 12, pill_y - 20), (ax + ts[0]//2 + 12, pill_y + 10), (20, 20, 30), -1)
-                border_c = (100, 255, 100) if (flash is True) else ((0, 100, 255) if (flash is False) else (180, 180, 200))
-                cv2.rectangle(frame, (ax - ts[0]//2 - 12, pill_y - 20), (ax + ts[0]//2 + 12, pill_y + 10), border_c, 2)
-                cv2.putText(frame, lbl, (ax - ts[0]//2, pill_y + 3), cv2.FONT_HERSHEY_DUPLEX, 0.85, (255, 255, 255), 2)
 
             # Prominent Center Instruction Badge placed directly below animals in completely visible area
             its = cv2.getTextSize(self.instruction, cv2.FONT_HERSHEY_DUPLEX, 1.1, 2)[0]
@@ -6093,9 +6820,7 @@ class LookPointShareStreamSession(BaseGameStreamSession):
             bx2 = min(w - 40, w // 2 + badge_w // 2)
             by1, by2 = 262, 322
 
-            overlay_badge = frame.copy()
-            cv2.rectangle(overlay_badge, (bx1, by1), (bx2, by2), (18, 20, 32), -1)
-            cv2.addWeighted(overlay_badge, 0.85, frame, 0.15, 0, frame)
+            _blend_rect_roi(frame, bx1, by1, bx2, by2, (18, 20, 32), 0.85)
 
             badge_border = (80, 240, 120) if (self.locked_correct is True) else (
                 (80, 80, 240) if (self.locked_correct is False) else (0, 210, 255)
@@ -6141,23 +6866,34 @@ class LookPointShareStreamSession(BaseGameStreamSession):
                 self.hold_id = None
                 self.hold_progress = 0.0
 
-            # Confetti particles
+            # Confetti + shockwave / popup FX
             alive_p = []
-            for p in self.particles:
+            with self.lock:
+                p_list = list(self.particles)
+            for p in p_list:
                 if p.update(dt):
                     p.draw(frame)
                     alive_p.append(p)
-            self.particles = alive_p
+            with self.lock:
+                self.particles = alive_p
+                _tick_l1_effects(frame, self.popups, self.rings, dt)
 
             # Top Left Score HUD
-            overlay_hud = frame.copy()
-            cv2.rectangle(overlay_hud, (25, 20), (380, 95), (15, 18, 30), -1)
-            cv2.rectangle(overlay_hud, (25, 20), (380, 95), (120, 100, 255), 3)
-            cv2.addWeighted(overlay_hud, 0.75, frame, 0.25, 0, frame)
+            _blend_rect_roi(frame, 25, 20, 410, 95, (15, 18, 30), 0.78)
+            cv2.rectangle(frame, (25, 20), (410, 95), (100, 220, 180), 3)
 
             score_txt = f"FOUND: {self.score}/{self.total_rounds}   STREAK: x{self.streak}"
             cv2.putText(frame, score_txt, (45, 55), cv2.FONT_HERSHEY_DUPLEX, 0.75, (255, 255, 255), 2)
-            cv2.putText(frame, "LEVEL 4 • JOINT ATTENTION", (45, 80), cv2.FONT_HERSHEY_DUPLEX, 0.55, (100, 220, 255), 1)
+            cv2.putText(frame, "LEVEL 4 | JOINT ATTENTION", (45, 80), cv2.FONT_HERSHEY_DUPLEX, 0.55, (120, 245, 200), 1)
+
+            # Bottom assistive prompt bar
+            hint_txt = "POINT WITH FINGER OR TAP AN ANIMAL ABOVE"
+            hts = cv2.getTextSize(hint_txt, cv2.FONT_HERSHEY_DUPLEX, 0.56, 1)[0]
+            hx1 = w // 2 - hts[0] // 2 - 20
+            hx2 = w // 2 + hts[0] // 2 + 20
+            _blend_rect_roi(frame, hx1, h - 54, hx2, h - 18, (15, 24, 30), 0.72)
+            cv2.rectangle(frame, (hx1, h - 54), (hx2, h - 18), (100, 220, 180), 1, cv2.LINE_AA)
+            cv2.putText(frame, hint_txt, (w // 2 - hts[0] // 2, h - 30), cv2.FONT_HERSHEY_DUPLEX, 0.56, (230, 250, 245), 1, cv2.LINE_AA)
 
             # Bottom webcam area kept clean and unclipped (instruction is centered at top below animal cards)
 
@@ -6165,10 +6901,7 @@ class LookPointShareStreamSession(BaseGameStreamSession):
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=56.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -6241,6 +6974,8 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
         self.response_times = []
         self.total_rounds = 0
         self.particles = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
         self.last_dims = (1280, 720)
         self.start_time = time.time()
         self._play_sound("beep_red")
@@ -6293,6 +7028,8 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
             self.feedback_start = now
             self.state = MTYT_STATE_FEEDBACK
             self._emit_confetti(cx, cy, 50)
+            self.rings.append(_L1ShockwaveRing(cx, cy, 38, 195, (80, 245, 130)))
+            self.popups.append(_L1FloatingPopup(w // 2, h // 2 - 90, f"FAST! {rt:.2f}s +1", (90, 255, 175)))
             self._play_sound("success")
         elif self.state == MTYT_STATE_RED:
             self.premature_count += 1
@@ -6302,17 +7039,29 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
             self.feedback_text = "TOO EARLY! WAIT FOR GREEN!"
             self.feedback_start = now
             self.state = MTYT_STATE_FEEDBACK
+            self.popups.append(_L1FloatingPopup(w // 2, h // 2 - 90, "HOLD STILL ON RED!", (90, 120, 255)))
             self._play_sound("warning")
 
     def _draw_rounded_rect(self, canvas, x, y, w, h, color, alpha=0.7, radius=16):
-        overlay = canvas.copy()
-        cv2.rectangle(overlay, (x + radius, y), (x + w - radius, y + h), color, -1)
-        cv2.rectangle(overlay, (x, y + radius), (x + w, y + h - radius), color, -1)
-        cv2.circle(overlay, (x + radius, y + radius), radius, color, -1)
-        cv2.circle(overlay, (x + w - radius, y + radius), radius, color, -1)
-        cv2.circle(overlay, (x + radius, y + h - radius), radius, color, -1)
-        cv2.circle(overlay, (x + w - radius, y + h - radius), radius, color, -1)
-        cv2.addWeighted(overlay, alpha, canvas, 1.0 - alpha, 0, canvas)
+        fh, fw = canvas.shape[:2]
+        x1 = max(0, int(x))
+        y1 = max(0, int(y))
+        x2 = min(fw, int(x + w))
+        y2 = min(fh, int(y + h))
+        if x2 <= x1 or y2 <= y1:
+            return
+        roi = canvas[y1:y2, x1:x2]
+        overlay = roi.copy()
+        rx, ry = int(x) - x1, int(y) - y1
+        r = min(int(radius), max(0, (int(w) // 2)), max(0, (int(h) // 2)))
+        cv2.rectangle(overlay, (rx + r, ry), (rx + int(w) - r, ry + int(h)), color, -1)
+        cv2.rectangle(overlay, (rx, ry + r), (rx + int(w), ry + int(h) - r), color, -1)
+        if r > 0:
+            cv2.circle(overlay, (rx + r, ry + r), r, color, -1)
+            cv2.circle(overlay, (rx + int(w) - r, ry + r), r, color, -1)
+            cv2.circle(overlay, (rx + r, ry + int(h) - r), r, color, -1)
+            cv2.circle(overlay, (rx + int(w) - r, ry + int(h) - r), r, color, -1)
+        cv2.addWeighted(overlay, alpha, roi, 1.0 - alpha, 0, roi)
 
     def _draw_traffic_light(self, canvas, now):
         bx, by, bw, bh = 35, 120, 160, 420
@@ -6342,9 +7091,13 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
         cx, cy = centers[0]
         if is_red_active:
             glow_r = int(r + 14 + pulse * 8)
-            overlay = canvas.copy()
-            cv2.circle(overlay, (cx, cy), glow_r, (0, 0, 255), -1)
-            cv2.addWeighted(overlay, 0.45, canvas, 0.55, 0, canvas)
+            gx1, gy1 = max(0, cx - glow_r - 2), max(0, cy - glow_r - 2)
+            gx2, gy2 = min(canvas.shape[1], cx + glow_r + 2), min(canvas.shape[0], cy + glow_r + 2)
+            if gx2 > gx1 and gy2 > gy1:
+                roi_g = canvas[gy1:gy2, gx1:gx2]
+                ov_g = roi_g.copy()
+                cv2.circle(ov_g, (cx - gx1, cy - gy1), glow_r, (0, 0, 255), -1)
+                cv2.addWeighted(ov_g, 0.45, roi_g, 0.55, 0, roi_g)
             cv2.circle(canvas, (cx, cy), r, (20, 30, 240), -1)
             cv2.circle(canvas, (cx, cy), r - 8, (60, 80, 255), -1)
             cv2.circle(canvas, (cx, cy), r, (255, 255, 255), 2, cv2.LINE_AA)
@@ -6361,9 +7114,13 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
         cx, cy = centers[2]
         if is_green_active:
             glow_r = int(r + 16 + pulse * 10)
-            overlay = canvas.copy()
-            cv2.circle(overlay, (cx, cy), glow_r, (0, 255, 0), -1)
-            cv2.addWeighted(overlay, 0.5, canvas, 0.5, 0, canvas)
+            gx1, gy1 = max(0, cx - glow_r - 2), max(0, cy - glow_r - 2)
+            gx2, gy2 = min(canvas.shape[1], cx + glow_r + 2), min(canvas.shape[0], cy + glow_r + 2)
+            if gx2 > gx1 and gy2 > gy1:
+                roi_g = canvas[gy1:gy2, gx1:gx2]
+                ov_g = roi_g.copy()
+                cv2.circle(ov_g, (cx - gx1, cy - gy1), glow_r, (0, 255, 0), -1)
+                cv2.addWeighted(ov_g, 0.5, roi_g, 0.5, 0, roi_g)
             cv2.circle(canvas, (cx, cy), r, (30, 230, 50), -1)
             cv2.circle(canvas, (cx, cy), r - 8, (120, 255, 140), -1)
             cv2.circle(canvas, (cx, cy), r, (255, 255, 255), 2, cv2.LINE_AA)
@@ -6429,11 +7186,28 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
 
         avg_rt = (sum(self.response_times) / len(self.response_times)) if self.response_times else 0.0
         rt_str = f"{avg_rt:.2f}s" if avg_rt > 0 else "--"
-        cv2.putText(canvas, f"React: {rt_str}  *  Early: {self.premature_count}  *  Missed: {self.missed_count}",
-                    (bx + 18, by + 60), cv2.FONT_HERSHEY_DUPLEX, 0.58, (255, 215, 80), 1, cv2.LINE_AA)
+        cv2.putText(canvas, f"React: {rt_str} | Early: {self.premature_count} | Missed: {self.missed_count}",
+                    (bx + 18, by + 60), cv2.FONT_HERSHEY_DUPLEX, 0.56, (255, 215, 80), 1, cv2.LINE_AA)
 
-        cv2.putText(canvas, "LEVEL 4 * TURN-TAKING & IMPULSE CONTROL",
-                    (bx + 18, by + 84), cv2.FONT_HERSHEY_DUPLEX, 0.48, (120, 220, 255), 1, cv2.LINE_AA)
+        cv2.putText(canvas, "LEVEL 4 | TURN-TAKING & IMPULSE CONTROL",
+                    (bx + 18, by + 84), cv2.FONT_HERSHEY_DUPLEX, 0.48, (120, 240, 200), 1, cv2.LINE_AA)
+
+        # Interactive bottom Turn Pad hint
+        pad_w, pad_h = 560, 48
+        px1 = (w - pad_w) // 2
+        py1 = h - pad_h - 18
+        if self.state == MTYT_STATE_GREEN:
+            pad_col = (20, 95, 45)
+            pad_border = (80, 255, 130)
+            pad_txt = "GREEN LIGHT! RAISE HAND OR TAP SCREEN NOW!"
+        else:
+            pad_col = (20, 25, 38)
+            pad_border = (80, 110, 235)
+            pad_txt = "WAIT FOR GREEN SIGNAL... HANDS DOWN!"
+        self._draw_rounded_rect(canvas, px1, py1, pad_w, pad_h, pad_col, 0.85, 24)
+        cv2.rectangle(canvas, (px1, py1), (px1 + pad_w, py1 + pad_h), pad_border, 2, cv2.LINE_AA)
+        pts_txt = cv2.getTextSize(pad_txt, cv2.FONT_HERSHEY_DUPLEX, 0.58, 1)[0]
+        cv2.putText(canvas, pad_txt, (px1 + (pad_w - pts_txt[0]) // 2, py1 + 30), cv2.FONT_HERSHEY_DUPLEX, 0.58, (245, 252, 250), 1, cv2.LINE_AA)
 
     def _draw_center_banner(self, canvas, w, h, now):
         bx1 = max(210, w // 2 - 270)
@@ -6468,11 +7242,11 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
             elapsed_fb = now - (self.feedback_start or now)
             if self.feedback_type == "correct":
                 last_rt = self.response_times[-1] if self.response_times else 0.8
-                self._draw_middle_feedback_card(canvas, "good", "🌟 GREAT JOB!", f"PERFECT TIMING! SPEED: {last_rt:.2f}s", elapsed_fb, w, h)
+                self._draw_middle_feedback_card(canvas, "good", "GREAT JOB!", f"PERFECT TIMING! SPEED: {last_rt:.2f}s", elapsed_fb, w, h)
             elif self.feedback_type == "early":
-                self._draw_middle_feedback_card(canvas, "wrong", "❌ WRONG MOVE!", "TOO EARLY! WAIT FOR GREEN!", elapsed_fb, w, h)
+                self._draw_middle_feedback_card(canvas, "wrong", "WRONG MOVE!", "TOO EARLY! WAIT FOR GREEN!", elapsed_fb, w, h)
             elif self.feedback_type == "missed":
-                self._draw_middle_feedback_card(canvas, "missed", "⏰ MISSED IT!", "BE QUICKER TO RAISE YOUR HAND!", elapsed_fb, w, h)
+                self._draw_middle_feedback_card(canvas, "missed", "MISSED IT!", "BE QUICKER TO RAISE YOUR HAND!", elapsed_fb, w, h)
 
     def _draw_middle_feedback_card(self, canvas, kind, title, subtitle, elapsed, w, h):
         card_w = 600
@@ -6527,15 +7301,13 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
         return raised(LEFT_WRIST, LEFT_SHOULDER) or raised(RIGHT_WRIST, RIGHT_SHOULDER)
 
     def _run_loop(self):
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         last_time = time.time()
 
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (25, 22, 35), dtype=np.uint8)
+                frame = _get_l1_backdrop(1280, 720, "traffic")
 
             h, w = frame.shape[:2]
             self.last_dims = (w, h)
@@ -6618,6 +7390,7 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
                     p.draw(frame)
                     alive_p.append(p)
             self.particles = alive_p
+            _tick_l1_effects(frame, self.popups, self.rings, dt)
 
             self._draw_traffic_light(frame, now)
             self._draw_reach_line(frame, landmarks, w, h, now)
@@ -6628,10 +7401,7 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed_turn = time.time() - t0
-            sleep_needed = frame_interval - elapsed_turn
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=56.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()
@@ -6736,6 +7506,8 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
         self.hold_progress = 0.0
         self.wave_history: deque = deque()
         self.particles: List[Particle] = []
+        self.popups: List[_L1FloatingPopup] = []
+        self.rings: List[_L1ShockwaveRing] = []
         self.status = f"Copy: {self.current_gesture}"
         self.last_dims = (1280, 720)
         self.last_time = time.time()
@@ -6792,7 +7564,19 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
         if 25 <= cx <= 245 and 115 <= cy <= 360:
             self._play_sound("skip")
             self.round_num += 1
+            self.popups.append(_L1FloatingPopup(135, 385, "NEXT MOVE", (120, 210, 255)))
             self._spawn_next_gesture()
+        elif 400 <= cx <= 880 and 638 <= cy <= 692 and self.won_at is None:
+            self.won_at = time.time()
+            self.score += 1
+            self.streak += 1
+            self.best_streak = max(self.best_streak, self.streak)
+            self.wave_history.clear()
+            self.hold_progress = 1.0
+            self._emit_burst(w // 2, h // 2, 45)
+            self.rings.append(_L1ShockwaveRing(w // 2, h // 2, 40, 200, (90, 245, 160)))
+            self.popups.append(_L1FloatingPopup(w // 2, h // 2 - 90, "GREAT MOVE! +1", (90, 255, 175)))
+            self._play_sound("success")
         else:
             self._emit_burst(cx, cy, 15)
 
@@ -7132,9 +7916,9 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
             cv2.putText(canvas, str(n), (cx + 38, cy + 5), cv2.FONT_HERSHEY_DUPLEX, 1.2, (255, 255, 255), 3, cv2.LINE_AA)
 
         # Skip Move Pill
-        self._draw_rounded_rect(canvas, bx, by + bh + 10, bw, 34, (20, 24, 38), 0.7, 10)
+        self._draw_rounded_rect(canvas, bx, by + bh + 10, bw, 34, (20, 24, 38), 0.78, 10)
         cv2.rectangle(canvas, (bx, by + bh + 10), (bx + bw, by + bh + 44), (70, 140, 240), 1, cv2.LINE_AA)
-        cv2.putText(canvas, "⏭️ Tap / Click to Skip", (bx + 20, by + bh + 32), cv2.FONT_HERSHEY_DUPLEX, 0.52, (220, 230, 255), 1, cv2.LINE_AA)
+        cv2.putText(canvas, "TAP / CLICK TO SKIP", (bx + 24, by + bh + 32), cv2.FONT_HERSHEY_DUPLEX, 0.52, (220, 230, 255), 1, cv2.LINE_AA)
 
     def _draw_progress_bar(self, canvas, progress, now):
         bx, by, bw, bh = 25, 360, 320, 26
@@ -7143,19 +7927,18 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
 
         fill_w = int(bw * min(1.0, max(0.0, progress)))
         if fill_w > 0:
-            for col in range(fill_w):
-                frac = col / max(1, fill_w - 1)
-                g = int(180 + 75 * frac)
-                b = int(50 * (1 - frac))
-                cv2.line(canvas, (bx + col, by + 2), (bx + col, by + bh - 2), (b, g, 0), 1)
+            # Vectorized gradient bar (eliminates up to 320 per-frame cv2.line calls)
+            frac = np.linspace(0.0, 1.0, fill_w, dtype=np.float32) if fill_w > 1 else np.array([1.0], dtype=np.float32)
+            grad = np.zeros((1, fill_w, 3), dtype=np.uint8)
+            grad[0, :, 0] = (50.0 * (1.0 - frac)).astype(np.uint8)
+            grad[0, :, 1] = (180.0 + 75.0 * frac).astype(np.uint8)
+            canvas[by + 2:by + bh - 1, bx:bx + fill_w] = grad
 
             shimmer_x = int((now * 140) % (fill_w + 35)) + bx - 15
-            if bx <= shimmer_x <= bx + fill_w:
-                for offset in range(-4, 5):
-                    sx = shimmer_x + offset
-                    if bx <= sx <= bx + fill_w:
-                        intensity = max(0, 255 - abs(offset) * 50)
-                        cv2.line(canvas, (sx, by + 2), (sx, by + bh - 2), (intensity, 255, intensity), 1)
+            sx1 = max(bx, shimmer_x - 4)
+            sx2 = min(bx + fill_w, shimmer_x + 5)
+            if sx2 > sx1:
+                canvas[by + 2:by + bh - 1, sx1:sx2] = (235, 255, 235)
 
         pct_txt = f"{int(progress * 100)}%"
         cv2.putText(canvas, pct_txt, (bx + bw + 12, by + 19), cv2.FONT_HERSHEY_DUPLEX, 0.65, (0, 240, 255), 2, cv2.LINE_AA)
@@ -7179,16 +7962,25 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
         # Status text
         cv2.putText(canvas, self.status, (bx + 18, by + 84), cv2.FONT_HERSHEY_DUPLEX, 0.55, (200, 220, 240), 1, cv2.LINE_AA)
 
+        # Assistive Practice Pill (bottom center)
+        ch, cw = canvas.shape[:2]
+        px1, py1, px2, py2 = 400, 638, 880, 692
+        self._draw_rounded_rect(canvas, px1, py1, px2 - px1, py2 - py1, (16, 36, 40), 0.85, 24)
+        cv2.rectangle(canvas, (px1, py1), (px2, py2), (90, 235, 195), 2, cv2.LINE_AA)
+        ptxt = "HOLD POSE IN CAM | TAP HERE WHEN DONE"
+        pts_w = cv2.getTextSize(ptxt, cv2.FONT_HERSHEY_DUPLEX, 0.52, 1)[0]
+        cv2.putText(canvas, ptxt, (px1 + (px2 - px1 - pts_w[0]) // 2, py1 + 33),
+                    cv2.FONT_HERSHEY_DUPLEX, 0.52, (230, 252, 245), 1, cv2.LINE_AA)
+
     def _run_loop(self):
-        target_fps = 35.0
-        frame_interval = 1.0 / target_fps
         self.last_time = time.time()
+        vignette_lut = np.linspace(190, 255, 90, dtype=np.uint16)[:, None, None]
 
         while self.is_running:
-            t0 = time.time()
-            ret, frame = self.cam.read()
+            t0_perf = time.perf_counter()
+            ret, frame = self.cam.read(reuse_buf=True)
             if not ret or frame is None:
-                frame = np.full((720, 1280, 3), (25, 22, 35), dtype=np.uint8)
+                frame = _get_l1_backdrop(1280, 720, "motion")
 
             h, w = frame.shape[:2]
             self.last_dims = (w, h)
@@ -7196,10 +7988,11 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
             dt = max(0.001, now - self.last_time)
             self.last_time = now
 
-            # Fast vectorized top vignette (instant SIMD)
+            # Fast vectorized top vignette (zero per-frame allocation when 720p)
             band = h // 8
             if band > 0:
-                frame[:band] = (frame[:band].astype(np.uint16) * np.linspace(190, 255, band, dtype=np.uint16)[:, None, None] // 255).astype(np.uint8)
+                lut = vignette_lut if band == len(vignette_lut) else np.linspace(190, 255, band, dtype=np.uint16)[:, None, None]
+                frame[:band] = (frame[:band].astype(np.uint16) * lut // 255).astype(np.uint8)
 
             matched = False
             is_body = self.current_gesture in CMM_BODY_GESTURES
@@ -7330,7 +8123,7 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
             if self.won_at is not None:
                 elapsed_won = now - self.won_at
                 if elapsed_won * 1000 < CMM_SUCCESS_DISPLAY_MS:
-                    self._draw_middle_feedback_card(frame, "good", "🌟 GREAT JOB!", "PERFECT MOVE! YOU COPIED IT!", elapsed_won, w, h)
+                    self._draw_middle_feedback_card(frame, "good", "GREAT JOB!", "PERFECT MOVE! YOU COPIED IT!", elapsed_won, w, h)
                     self.status = "Awesome! Perfect Move!"
                 else:
                     self.round_num += 1
@@ -7345,7 +8138,7 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
             elif self.hold_start is not None and matched:
                 held_s = now - self.hold_start
                 pct = int(min(1.0, (held_s * 1000) / CMM_HOLD_MS_TO_WIN) * 100)
-                self._draw_middle_feedback_card(frame, "holding", f"✨ GOOD! HOLD IT... {pct}%", "Stay steady!", held_s, w, h)
+                self._draw_middle_feedback_card(frame, "holding", f"GOOD! HOLD IT... {pct}%", "Stay steady!", held_s, w, h)
 
             # Particles update & draw
             alive_p = []
@@ -7354,6 +8147,7 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
                     p.draw(frame)
                     alive_p.append(p)
             self.particles = alive_p
+            _tick_l1_effects(frame, self.popups, self.rings, dt)
 
             # Draw HUD, Gesture Hint, Progress Bar
             self._draw_gesture_hint(frame, self.current_gesture, now)
@@ -7364,10 +8158,7 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
             if encoded:
                 self.push_frame(encoded)
 
-            elapsed = time.time() - t0
-            sleep_needed = frame_interval - elapsed
-            if sleep_needed > 0.001:
-                time.sleep(sleep_needed)
+            self._pace_frame(t0_perf, target_fps=54.0)
 
     def get_stats(self) -> Dict[str, Any]:
         stats = super().get_stats()

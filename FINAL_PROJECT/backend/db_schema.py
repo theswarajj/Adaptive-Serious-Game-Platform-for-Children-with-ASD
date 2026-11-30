@@ -64,7 +64,7 @@ def migrate_users_table(conn):
     cur.execute("PRAGMA table_info(users);")
     user_cols = {r[1] for r in cur.fetchall()}
     if user_cols:
-        for col_name, col_type in (("password_hash", "TEXT"), ("email", "TEXT"), ("phone", "TEXT")):
+        for col_name, col_type in (("password_hash", "TEXT"), ("email", "TEXT"), ("phone", "TEXT"), ("avatar", "TEXT")):
             if col_name not in user_cols:
                 try:
                     cur.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_type};")
@@ -91,6 +91,7 @@ def init_enhanced_db():
             pin_hash TEXT,
             email TEXT,
             phone TEXT,
+            avatar TEXT,
             status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive', 'suspended')),
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -315,6 +316,22 @@ def init_enhanced_db():
             cur.execute(alter_sql)
         except sqlite3.OperationalError:
             pass
+
+    # 15. Student Performance Band Certificates (Teacher Final Band out of 10 + AI Strict Rubric)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS student_band_certificates (
+            id TEXT PRIMARY KEY,
+            student_id TEXT NOT NULL UNIQUE REFERENCES students(id),
+            ai_suggested_band REAL NOT NULL,
+            ai_breakdown_json TEXT,
+            teacher_final_band REAL NOT NULL,
+            band_tier_label TEXT,
+            educator_remarks TEXT,
+            verified_by_teacher TEXT,
+            certified_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+    """)
 
     conn.commit()
     conn.close()

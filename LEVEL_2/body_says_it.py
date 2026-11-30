@@ -34,17 +34,32 @@ import math
 import os
 import ctypes
 import threading
-import winsound
+try:
+    import winsound
+except Exception:
+    winsound = None
 
 def play_success_sound():
+    if not winsound:
+        return
     def sound():
-        winsound.Beep(600, 150)
-        winsound.Beep(800, 150)
-        winsound.Beep(1200, 300)
+        try:
+            winsound.Beep(600, 150)
+            winsound.Beep(800, 150)
+            winsound.Beep(1200, 300)
+        except Exception:
+            pass
     threading.Thread(target=sound, daemon=True).start()
 
 def play_wrong_sound():
-    threading.Thread(target=winsound.Beep, args=(300, 300), daemon=True).start()
+    if not winsound:
+        return
+    def sound():
+        try:
+            winsound.Beep(300, 300)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 
 try:

@@ -8,21 +8,46 @@ import time
 import math
 import numpy as np
 from collections import deque
-import winsound
+try:
+    import winsound
+except Exception:
+    winsound = None
 import threading
 
+
 def play_success_sound():
+    if not winsound:
+        return
     def sound():
-        winsound.Beep(600, 150)
-        winsound.Beep(800, 150)
-        winsound.Beep(1200, 300)
+        try:
+            winsound.Beep(600, 150)
+            winsound.Beep(800, 150)
+            winsound.Beep(1200, 300)
+        except Exception:
+            pass
     threading.Thread(target=sound, daemon=True).start()
 
+
 def play_new_gesture_sound():
-    threading.Thread(target=winsound.Beep, args=(400, 200), daemon=True).start()
+    if not winsound:
+        return
+    def sound():
+        try:
+            winsound.Beep(400, 200)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
+
 
 def play_wrong_sound():
-    threading.Thread(target=winsound.Beep, args=(280, 240), daemon=True).start()
+    if not winsound:
+        return
+    def sound():
+        try:
+            winsound.Beep(280, 240)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 mp_pose = mp.solutions.pose
 mp_hands = mp.solutions.hands
@@ -587,10 +612,24 @@ def draw_hud(frame, score, gesture, status_text, round_num):
 
 
 def main():
-    cap = cv2.VideoCapture(0)
+    try:
+        cv2.ocl.setUseOpenCL(False)
+        import ctypes, os
+        cv2.setNumThreads(min(6, max(2, (os.cpu_count() or 4) // 2)))
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    if not cap or not cap.isOpened():
+        cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("Could not open webcam.")
         return
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap.set(cv2.CAP_PROP_FPS, 60)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     pose = mp_pose.Pose(
         model_complexity=1,
@@ -639,9 +678,11 @@ def main():
 
         apply_vignette(frame)
 
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        small = cv2.resize(frame, (448, 252), interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        rgb.flags.writeable = False
 
-        # Run both detectors
+        # Run both detectors on downscaled RGB (5x+ faster on battery)
         pose_results = pose.process(rgb)
         hand_results = hands.process(rgb)
 

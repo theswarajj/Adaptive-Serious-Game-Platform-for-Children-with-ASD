@@ -5,6 +5,10 @@ import NutmegMascot from './NutmegMascot'
 export type Squirrel3DAction =
   | 'idle'
   | 'walk'
+  | 'climb'
+  | 'wave'
+  | 'dance'
+  | 'sleep'
   | 'cheer'
   | 'nibble'
   | 'flip'
@@ -826,6 +830,8 @@ export default function Nutmeg3D({
       const targetYaw =
         curAction === 'walk'
           ? dirSign * 0.78
+          : curAction === 'climb'
+          ? dirSign * 1.18
           : curAction === 'guide'
           ? dirSign * 0.34
           : dirSign * 0.24
@@ -834,7 +840,7 @@ export default function Nutmeg3D({
       // Playful curious head tilt + smooth pointer gaze
       const curiousTilt = isCalm ? 0 : Math.sin(t * 1.1) * 0.09
       const lookYaw = curAction === 'hide' ? Math.sin(t * 1.6) * 0.22 : pointerTarget.x * 0.36
-      const lookPitch = curAction === 'hide' ? -0.04 : -pointerTarget.y * 0.18
+      const lookPitch = curAction === 'climb' ? -0.45 : curAction === 'hide' ? -0.04 : -pointerTarget.y * 0.18
       headPivot.rotation.y += (lookYaw - headPivot.rotation.y) * 0.14
       headPivot.rotation.x += (lookPitch - headPivot.rotation.x) * 0.14
       headPivot.rotation.z += (curiousTilt - headPivot.rotation.z) * 0.1
@@ -847,10 +853,12 @@ export default function Nutmeg3D({
       eyeR.pupil.position.x = pxShift
       eyeR.pupil.position.y = pyShift
 
-      // Smooth Rotating Cartoon Eyelids (wide bright open eye by default + blink/squint)
+      // Smooth Rotating Cartoon Eyelids (wide bright open eye by default + blink/squint/sleep)
       const blinkCycle = t % 3.4
       const lidTarget =
-        curAction === 'cheer'
+        curAction === 'sleep'
+          ? 0.08
+          : curAction === 'cheer' || curAction === 'dance'
           ? -0.62
           : blinkCycle > 3.24 && blinkCycle < 3.38
           ? 0.06
@@ -892,10 +900,11 @@ export default function Nutmeg3D({
 
       let rootY = 0
       let rootRotX = 0
+      let rootRotYAdd = 0
       let torsoPitch = 0
       let squashX = 1
       let squashY = 1
-      const breath = 1 + Math.sin(t * 2.8) * (isCalm ? 0.012 : 0.032)
+      const breath = 1 + Math.sin(t * (curAction === 'sleep' ? 1.5 : 2.8)) * (isCalm ? 0.012 : 0.032)
 
       if (curAction === 'walk' && !isCalm) {
         // Bouncy Pixar-Style Hop Scamper
@@ -915,6 +924,23 @@ export default function Nutmeg3D({
         if (now - lastParticleTime > 170) {
           lastParticleTime = now
           spawnParticle(0xfde68a, -dirSign * 0.3, 0.08, -0.1, 0.018)
+        }
+      } else if (curAction === 'climb') {
+        // Authentic bark-hugging double-hitch squirrel tree climb!
+        const climbPhase = t * (isCalm ? 6.5 : 15.5)
+        const reach = Math.sin(climbPhase)
+        const hitchPulse = Math.max(0, Math.sin(climbPhase * 0.5))
+        rootY = 0.04 + hitchPulse * 0.1
+        torsoPitch = 0.52 + Math.cos(climbPhase) * 0.08
+        squashY = 1.05 + Math.abs(reach) * 0.07
+        squashX = 0.95 - Math.abs(reach) * 0.03
+        armL.rotation.set(-1.68 + reach * 0.62, 0.18, -0.14)
+        armR.rotation.set(-1.68 - reach * 0.62, -0.18, 0.14)
+        legL.rotation.set(0.28 - reach * 0.72, 0, 0)
+        legR.rotation.set(0.28 + reach * 0.72, 0, 0)
+        if (!isCalm && now - lastParticleTime > 180) {
+          lastParticleTime = now
+          spawnParticle(0x4ade80, (Math.random() - 0.5) * 0.45, 0.85, 0.1, 0.016)
         }
       } else if (curAction === 'nibble') {
         const chew = Math.sin(t * 15)
@@ -959,6 +985,36 @@ export default function Nutmeg3D({
           lastParticleTime = now
           spawnParticle(Math.random() > 0.5 ? 0xfbbf24 : 0xf472b6, (Math.random() - 0.5) * 0.65, 0.95, 0.2, 0.024)
         }
+      } else if (curAction === 'wave') {
+        rootY = isCalm ? 0.02 : Math.abs(Math.sin(t * 5.2)) * 0.12
+        torsoPitch = -0.04
+        armL.rotation.set(-0.5, 0.2, 0.16)
+        armR.rotation.set(-1.35, 0, 0.6 + Math.sin(t * 9.5) * 0.38)
+        if (now - lastParticleTime > 260) {
+          lastParticleTime = now
+          spawnParticle(0xf472b6, 0.2, 0.95, 0.2, 0.022)
+        }
+      } else if (curAction === 'dance') {
+        const beat = Math.sin(t * 7.8)
+        rootY = Math.abs(beat) * 0.25
+        rootRotYAdd = Math.cos(t * 3.9) * 0.35
+        torsoPitch = Math.sin(t * 7.8) * 0.1
+        armL.rotation.set(-0.9, 0, -0.75 + beat * 0.4)
+        armR.rotation.set(-0.9, 0, 0.75 + beat * 0.4)
+        legL.rotation.x = beat * 0.22
+        legR.rotation.x = -beat * 0.22
+        if (now - lastParticleTime > 200) {
+          lastParticleTime = now
+          spawnParticle(Math.random() > 0.5 ? 0xfacc15 : 0x38bdf8, (Math.random() - 0.5) * 0.65, 1.0, 0.2, 0.024)
+        }
+      } else if (curAction === 'sleep') {
+        rootY = -0.1
+        torsoPitch = 0.24
+        headPivot.rotation.x += 0.26
+        armL.rotation.set(-0.75, 0.2, 0.15)
+        armR.rotation.set(-0.75, -0.2, -0.15)
+        legL.rotation.x = -0.28
+        legR.rotation.x = -0.28
       } else if (curAction === 'guide') {
         torsoPitch = 0.05
         armR.rotation.set(-0.98 + Math.sin(t * 4.5) * 0.16, 0, 0.48)
@@ -1004,6 +1060,9 @@ export default function Nutmeg3D({
       } else {
         root.rotation.x += (0 - root.rotation.x) * 0.25
       }
+      if (curAction === 'dance' && !isCalm) {
+        root.rotation.y = targetYaw + rootRotYAdd
+      }
       root.scale.set(
         squashX + (breath - 1) * 0.45,
         squashY * breath,
@@ -1012,18 +1071,26 @@ export default function Nutmeg3D({
       torsoGroup.rotation.x += (torsoPitch - torsoGroup.rotation.x) * 0.2
 
       const heightRatio = Math.max(0.35, 1 - Math.max(0, root.position.y) * 0.52)
+      shadowMesh.visible = curAction !== 'climb'
       shadowMesh.scale.setScalar(curAction === 'hide' ? 0.95 : heightRatio)
 
       // Sculpted 9-Segment Squirrel Tail S-Wave (strictly clear behind head at all times)
       const tailSpeed =
-        curAction === 'walk'
+        curAction === 'walk' || curAction === 'climb'
           ? 10.2
           : curAction === 'cheer' || curAction === 'nibble'
           ? 7.2
           : curAction === 'hide'
           ? 1.5
           : 2.8
-      const baseTailBackPitch = curAction === 'walk' ? -1.68 : curAction === 'hide' ? -1.36 : -1.48
+      const baseTailBackPitch =
+        curAction === 'climb'
+          ? -1.78
+          : curAction === 'walk'
+          ? -1.68
+          : curAction === 'hide'
+          ? -1.36
+          : -1.48
       tailAnchor.rotation.x += (baseTailBackPitch - tailAnchor.rotation.x) * 0.14
       const targetTailSideYaw = -dirSign * (curAction === 'walk' ? 0.16 : 0.38)
       tailAnchor.rotation.y += (targetTailSideYaw - tailAnchor.rotation.y) * 0.12
@@ -1091,7 +1158,7 @@ export default function Nutmeg3D({
 
   if (webglFailed) {
     const fallbackMood =
-      action === 'walk'
+      action === 'walk' || action === 'climb'
         ? 'walking'
         : action === 'hide' || action === 'peek'
         ? 'hiding'

@@ -23,7 +23,10 @@ from pathlib import Path
 try:
     import winsound
     def play_chime():
-        winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        try:
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:
+            pass
 except Exception:
     def play_chime():
         pass

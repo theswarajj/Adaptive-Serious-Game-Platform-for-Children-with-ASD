@@ -57,7 +57,11 @@
   // Fallback observer: if end screen becomes visible, verify completion message is emitted
   let hasCompleted = false;
   const checkComplete = setInterval(function() {
-    if (hasCompleted) return;
+    if (hasCompleted || window.__nativeCompletionSent) {
+      hasCompleted = true;
+      clearInterval(checkComplete);
+      return;
+    }
 
     const endEl = document.getElementById('end');
     const isEndVisible = endEl && !endEl.classList.contains('hide') && endEl.innerText.length > 20;

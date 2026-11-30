@@ -285,9 +285,8 @@ def render_quit_card_frame(
     )
     cv2.addWeighted(overlay, 0.22 * card_alpha, canvas, 1.0 - 0.22 * card_alpha, 0, canvas)
 
-    # Main Card Body: Deep Obsidian/Indigo Glass
-    # (B=48, G=30, R=22) in BGR
-    card_bg = (48, 30, 22)
+    # Main Card Body: Deep Obsidian/Sapphire Glass (B=68, G=34, R=14)
+    card_bg = (68, 34, 14)
     draw_rounded_rect(
         canvas,
         x1,
@@ -297,31 +296,34 @@ def render_quit_card_frame(
         card_bg,
         radius=26,
         thickness=-1,
-        border_color=(190, 215, 255),
+        border_color=(245, 210, 120),
         border_thickness=2,
     )
 
-    # Metallic top edge highlight
+    # Metallic top edge highlights + corner stars
     cv2.line(canvas, (x1 + 35, y1 + 3), (x2 - 35, y1 + 3), (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.line(canvas, (x1 + 35, y2 - 3), (x2 - 35, y2 - 3), accent_color, 1, cv2.LINE_AA)
+    draw_star(canvas, x1 + int(28 * sf), y1 + int(28 * sf), int(8 * sf), int(3.5 * sf), accent_color, fill=True, rot_angle=elapsed * 0.8)
+    draw_star(canvas, x2 - int(28 * sf), y1 + int(28 * sf), int(8 * sf), int(3.5 * sf), accent_color, fill=True, rot_angle=-elapsed * 0.8)
 
     # ---------------------- Card Content ----------------------
-    # A) Top Pill Badge with Trophy: "🏆 GAME SUMMARY"
-    badge_w = int(200 * sf)
-    badge_h = int(32 * sf)
+    # A) Top Pill Badge with Trophy: "🏆 LEVEL 1 • AWARD CARD"
+    badge_w = int(250 * sf)
+    badge_h = int(34 * sf)
     bx1 = cx - badge_w // 2
     by1 = y1 + int(20 * sf)
     bx2 = cx + badge_w // 2
     by2 = by1 + badge_h
 
-    draw_rounded_rect(canvas, bx1, by1, bx2, by2, (65, 42, 32), radius=badge_h // 2, thickness=-1,
+    draw_rounded_rect(canvas, bx1, by1, bx2, by2, (88, 46, 20), radius=badge_h // 2, thickness=-1,
                       border_color=accent_color, border_thickness=1)
 
     # Draw small trophy inside badge
-    draw_trophy_icon(canvas, bx1 + int(20 * sf), by1 + badge_h // 2, size=int(18 * sf), color=accent_color)
+    draw_trophy_icon(canvas, bx1 + int(22 * sf), by1 + badge_h // 2, size=int(18 * sf), color=accent_color)
 
     # Badge text
-    cv2.putText(canvas, "GAME SUMMARY", (bx1 + int(40 * sf), by1 + badge_h // 2 + int(5 * sf)),
-                cv2.FONT_HERSHEY_DUPLEX, 0.44 * sf, (235, 240, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "LEVEL 1  AWARD CARD", (bx1 + int(42 * sf), by1 + badge_h // 2 + int(5 * sf)),
+                cv2.FONT_HERSHEY_DUPLEX, 0.44 * sf, (245, 248, 255), 1, cv2.LINE_AA)
 
     # B) Game Title (with comfortable spacing)
     title_y = by2 + int(34 * sf)

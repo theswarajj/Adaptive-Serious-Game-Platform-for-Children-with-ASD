@@ -63,7 +63,11 @@
   // Detect game completion by watching for receipt / summary screen
   let hasCompleted = false;
   const checkComplete = setInterval(function() {
-    if (hasCompleted) return;
+    if (hasCompleted || window.__nativeCompletionSent) {
+      hasCompleted = true;
+      clearInterval(checkComplete);
+      return;
+    }
 
     const summaryEl = document.getElementById('summary');
     const isSummaryVisible = summaryEl && !summaryEl.classList.contains('hide');

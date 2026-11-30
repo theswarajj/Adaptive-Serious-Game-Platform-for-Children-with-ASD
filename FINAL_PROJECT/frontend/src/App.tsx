@@ -5,6 +5,7 @@ import { useAuthStore } from './store/authStore'
 import { useSensoryStore } from './store/sensoryStore'
 import ErrorBoundary from './components/ErrorBoundary'
 import NutmegMascot from './components/NutmegMascot'
+import AppleHelloSplash from './components/AppleHelloSplash'
 import LandingPage from './pages/LandingPage'
 import LoginPage from './pages/LoginPage'
 import NotFound from './pages/NotFound'
@@ -18,13 +19,13 @@ const TeacherDashboard = lazy(() => import('./pages/TeacherDashboard'))
 
 function PageLoader() {
   return (
-    <div className="min-h-screen bg-[#F7F9FC] flex flex-col items-center justify-center p-6 gap-4">
+    <div className="min-h-screen hero-mesh-bg flex flex-col items-center justify-center p-6 gap-4">
       <NutmegMascot mood="happy" size="lg" interactive={false} />
       <div className="text-center space-y-2">
-        <div className="font-[var(--font-fun)] font-black text-lg text-slate-800">
-          Loading Your Workspace...
+        <div className="font-[var(--font-display)] font-bold text-lg text-slate-800">
+          Loading Workspace...
         </div>
-        <div className="w-48 h-2.5 rounded-full skeleton-shimmer mx-auto" />
+        <div className="w-44 h-2 rounded-full skeleton-shimmer mx-auto" />
       </div>
     </div>
   )
@@ -58,6 +59,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <MotionConfig reducedMotion={calmMode ? 'always' : 'user'}>
+        <AppleHelloSplash />
         <ScrollToTop />
         <Suspense fallback={<PageLoader />}>
           <AnimatePresence mode="wait">

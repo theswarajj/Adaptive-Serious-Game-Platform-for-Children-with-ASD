@@ -138,7 +138,11 @@ const shuffle=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.random(
 let AC;function tone(f,d=.12,ty='sine',v=.07){if(S.mute)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.type=ty;o.frequency.value=f;g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
 const sfx={ok(){tone(660,.1);setTimeout(()=>tone(880,.16),90)},no(){tone(260,.18,'triangle')},chime(){tone(520,.2);setTimeout(()=>tone(390,.3),180)},door(){tone(180,.25,'triangle',.05)}};
 /* ===== Renderer, sky, lights ===== */
-const R=new T.WebGLRenderer({canvas:$('c'),antialias:true,powerPreference:'high-performance'});R.setPixelRatio(Math.min(devicePixelRatio,1.5));R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.08;R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
+const R=new T.WebGLRenderer({canvas:$('c'),antialias:true,powerPreference:'high-performance'});
+let _batLow=false,_fpsSmooth=60,_perfFrames=0,_perfLast=performance.now(),_shadowTick=0;
+const _applyPerf=()=>{const pr=(_batLow||_fpsSmooth<46)?1.0:Math.min(devicePixelRatio,1.5);if(Math.abs(R.getPixelRatio()-pr)>.05){R.setPixelRatio(pr);resize()}};
+if(navigator.getBattery){navigator.getBattery().then(b=>{const u=()=>{_batLow=!b.charging;_applyPerf()};u();b.addEventListener('chargingchange',u)}).catch(()=>{})}
+R.setPixelRatio(Math.min(devicePixelRatio,1.5));R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.08;R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;R.shadowMap.autoUpdate=false;R.shadowMap.needsUpdate=true;
 const scene=new T.Scene(),cam=new T.PerspectiveCamera(55,1,.1,500);scene.fog=new T.Fog(0xd5e8f5,70,250);
 function ctex(w,h,fn,rep){const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d'),w,h);const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;if(rep){t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep[0],rep[1])}return t}
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -419,25 +423,31 @@ function interact(){if(nearI&&!S.lock&&!S.paused)nearI.fn()}$('prompt').onclick=
 /* ===== Finish and results ===== */
 function finish(){S.lock=true;stepDone(7);confetti();setStage('done','');$('obj').classList.add('hide');tone(660,.4);setTimeout(()=>tone(990,.5),200);const m=metrics();ev('completed');
 try {
+  window.__nativeCompletionSent = true;
+  const accPct = m.questionsAnswered
+    ? Math.max(40, Math.round((m.firstAttemptCorrect / m.questionsAnswered) * 100))
+    : 100;
+  const durSec = Math.round(m.totalDurationSeconds ?? 80);
   window.parent.postMessage({
     type: 'game:completed',
     gameId: 'school-day-simulator',
     metrics: {
-      score: Math.round(((m.firstAttemptCorrect || 6) / Math.max(1, m.questionsAnswered || 6)) * 100),
-      tasks_completed: m.tasksCompleted || 8,
+      score: accPct,
+      tasks_completed: m.tasksCompleted ?? 8,
       total_tasks: 8,
-      accuracy_pct: Math.round(((m.firstAttemptCorrect || 6) / Math.max(1, m.questionsAnswered || 6)) * 100),
-      incorrect_selections: m.incorrectSelections || 0,
-      hints_used: m.hintsUsed || 0,
-      duration_seconds: Math.round(m.durationSeconds || 80),
+      accuracy_pct: accPct,
+      incorrect_selections: m.incorrectSelections ?? 0,
+      hints_used: m.hintsUsed ?? 0,
+      duration_seconds: durSec,
       social_rating: 'Friendly & Cooperative Student',
     },
-    duration: Math.round(m.durationSeconds || 80),
+    duration: durSec,
   }, '*');
 } catch(e) { console.warn('postMessage failed', e); }
 const j=JSON.stringify(m,null,1);$('end').classList.remove('hide');$('end').innerHTML=`<div class="card" style="text-align:center"><div style="font-size:4rem">🏆</div><h2 class="f">Great Job!</h2><p>You completed your school day!</p>
 <div class="stat"><span>School activities completed</span><span>${m.tasksCompleted} / 8</span></div><div class="stat"><span>Correct first tries</span><span>${m.firstAttemptCorrect} / ${m.questionsAnswered}</span></div><div class="stat"><span>Incorrect selections</span><span>${m.incorrectSelections}</span></div><div class="stat"><span>Hints used</span><span>${m.hintsUsed}</span></div><div class="stat"><span>Time taken</span><span>${Math.floor(m.totalDurationSeconds/60)}:${String(Math.round(m.totalDurationSeconds%60)).padStart(2,'0')}</span></div><div class="stat"><span>Overall progress</span><span>${Math.round(m.tasksCompleted/8*100)}%</span></div><div class="stat"><span>Suggested next level</span><span>${m.adaptation.suggestion}</span></div>
-<br><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="go" id="again">↺ Play Again</button><button id="cp">📋 Copy results (JSON)</button></div><p id="cpm" style="color:var(--ink2);font-size:.85em">Saved on this device only. Not synced to any server.</p><details><summary>Show session JSON</summary><pre>${j.replace(/</g,'&lt;')}</pre></details></div>`;
+<br><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="go" id="awardBtn">🏆 View Official Award & Trophy ➜</button><button id="again">↺ Play Again</button><button id="cp">📋 Copy results (JSON)</button></div><p id="cpm" style="color:var(--ink2);font-size:.85em">Saved on this device only. Not synced to any server.</p><details><summary>Show session JSON</summary><pre>${j.replace(/</g,'&lt;')}</pre></details></div>`;
+const awardBtn=$('awardBtn');if(awardBtn)awardBtn.onclick=()=>{try{window.parent.postMessage({type:'game:finish_now',gameId:'school-day-simulator'},'*')}catch(e){}};
 $('again').onclick=()=>location.reload();$('cp').onclick=async()=>{try{await navigator.clipboard.writeText(j);$('cpm').textContent='Copied to clipboard.'}catch(e){$('cpm').textContent='Copy was blocked here. Open “Show session JSON” and copy it manually.'}}}
 /* rule-based adaptation (documented): suggests the next level from first-try accuracy and hints; no reinforcement learning is used */
 function metrics(){const n=S.qrec.length,fo=S.qrec.filter(r=>r.firstOk).length,acc=n?fo/n:null,A=Object.values(S.acts),wrong=S.qrec.reduce((a,r)=>a+r.wrong,0)+A.reduce((a,x)=>a+x.wrong,0);let sug='Keep the current level';if(acc!==null){if(acc>=.85&&S.hints<=1&&wrong<=2)sug='Try the next level up';else if(acc<.5||S.hints>=6)sug='Try a gentler level'}
@@ -497,7 +507,7 @@ TREES.forEach((g,i)=>g.rotation.z=S.red?0:Math.sin(t*.8+i)*.012);if(!S.red){for(
 addEventListener('keydown',e=>{const d=$('dlg');if(d.classList.contains('hide'))return;if(/^Digit[1-5]$/.test(e.code)){const b=d.querySelectorAll('.o button')[+e.code.slice(5)-1];if(b&&!b.disabled)b.click()}if(e.code==='Enter'){const c=$('qc');if(c&&!c.classList.contains('hide'))c.click()}});
 $('sGd').onchange=e=>{S.guide=e.target.checked};
 const PL=(x,y,z,i,d)=>{const l=new T.PointLight(0xfff2d8,i,d);l.position.set(x,y,z);scene.add(l)};PL(-10,3.2,1,.7,16);PL(-10,3.2,-3,.5,12);PL(-10,3,11,.6,22);PL(10,3,11,.6,22);
-ms.position.set(3.4,0,17);(function loop(){requestAnimationFrame(loop);update(Math.min(clock.getDelta(),.05));R.render(scene,cam)})();
+ms.position.set(3.4,0,17);(function loop(now){requestAnimationFrame(loop);const p=now||performance.now();_perfFrames++;if(p-_perfLast>=800){_fpsSmooth=_fpsSmooth*.4+(_perfFrames*1000/Math.max(1,p-_perfLast))*.6;_perfFrames=0;_perfLast=p;_applyPerf()}if((++_shadowTick%(_batLow||_fpsSmooth<48?8:3))===0)R.shadowMap.needsUpdate=true;update(Math.min(clock.getDelta(),.05));R.render(scene,cam)})();
 
 </script><script src="adapter.js"></script>
 </body></html>

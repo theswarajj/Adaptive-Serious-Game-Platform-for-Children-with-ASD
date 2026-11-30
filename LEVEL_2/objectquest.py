@@ -5,20 +5,42 @@ import random
 import math
 import numpy as np
 import threading
-import winsound
+try:
+    import winsound
+except Exception:
+    winsound = None
 
 def play_success_sound():
+    if not winsound:
+        return
     def sound():
-        winsound.Beep(600, 150)
-        winsound.Beep(800, 150)
-        winsound.Beep(1200, 300)
+        try:
+            winsound.Beep(600, 150)
+            winsound.Beep(800, 150)
+            winsound.Beep(1200, 300)
+        except Exception:
+            pass
     threading.Thread(target=sound, daemon=True).start()
 
 def play_wrong_sound():
-    threading.Thread(target=winsound.Beep, args=(300, 300), daemon=True).start()
+    if not winsound:
+        return
+    def sound():
+        try:
+            winsound.Beep(300, 300)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 def play_appear_sound():
-    threading.Thread(target=winsound.Beep, args=(900, 150), daemon=True).start()
+    if not winsound:
+        return
+    def sound():
+        try:
+            winsound.Beep(900, 150)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 
 from ultralytics import YOLO
@@ -34,56 +56,86 @@ except Exception:
     SCREEN_WIDTH = 1280
     SCREEN_HEIGHT = 720
 
+import queue
 try:
-    import pyttsx3
-    _tts_engine = pyttsx3.init()
-    # Try to make the voice friendlier
-    voices = _tts_engine.getProperty('voices')
-    for voice in voices:
-        if 'zira' in voice.name.lower() or 'female' in voice.name.lower():
-            _tts_engine.setProperty('voice', voice.id)
-            break
-    _tts_engine.setProperty('rate', 160) # Slightly slower and clearer
-    VOICE_AVAILABLE = True
+    import ctypes
+    if os.name == 'nt' if 'os' in globals() else True:
+        ctypes.windll.winmm.timeBeginPeriod(1)
 except Exception:
-    _tts_engine = None
+    pass
+import os
+try:
+    cv2.ocl.setUseOpenCL(False)
+    cv2.setNumThreads(min(6, max(2, (os.cpu_count() or 4) // 2)))
+except Exception:
+    pass
+
+_tts_queue: "queue.Queue[str]" = queue.Queue(maxsize=4)
+VOICE_AVAILABLE = False
+try:
+    import pyttsx3 as _pyttsx3_check  # noqa: F401
+    VOICE_AVAILABLE = True
+
+    def _tts_worker_loop():
+        try:
+            try:
+                import pythoncom
+                pythoncom.CoInitialize()
+            except Exception:
+                pass
+            eng = _pyttsx3_check.init()
+            for v in eng.getProperty('voices'):
+                if 'zira' in v.name.lower() or 'female' in v.name.lower():
+                    eng.setProperty('voice', v.id)
+                    break
+            eng.setProperty('rate', 160)
+            while True:
+                msg = _tts_queue.get()
+                if msg is None:
+                    break
+                try:
+                    eng.say(msg)
+                    eng.runAndWait()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_tts_worker_loop, daemon=True).start()
+except Exception:
     VOICE_AVAILABLE = False
 
-_speaking_lock = threading.Lock()
-_is_speaking = False
 
 def speak_async(text):
-    global _is_speaking
     if not VOICE_AVAILABLE:
         return
-    with _speaking_lock:
-        if _is_speaking:
-            return
-        _is_speaking = True
+    try:
+        while not _tts_queue.empty():
+            try:
+                _tts_queue.get_nowait()
+            except Exception:
+                break
+        _tts_queue.put_nowait(text)
+    except Exception:
+        pass
 
-    def _run():
-        global _is_speaking
-        try:
-            _tts_engine.say(text)
-            _tts_engine.runAndWait()
-        finally:
-            with _speaking_lock:
-                _is_speaking = False
-
-    threading.Thread(target=_run, daemon=True).start()
-
-CONF_THRESHOLD = 0.25
-STABLE_HOLD_MS_BEFORE_ASK = 750
+CONF_THRESHOLD = 0.34
+PER_CLASS_MIN_CONF = {
+    "cell phone": 0.48,
+    "scissors": 0.42,
+    "clock": 0.42,
+    "mouse": 0.40,
+    "book": 0.36,
+}
+STABLE_HOLD_MS_BEFORE_ASK = 700
 LISTEN_WINDOW_S = 12.0
-FEEDBACK_DISPLAY_MS = 3500
+FEEDBACK_DISPLAY_MS = 2800
 INFERENCE_SIZE = 384
 
 TARGET_MAPPING = {
     "cell phone": "cell phone",
-    "laptop": "cell phone",
-    "tv": "cell phone",
-    "remote": "cell phone",
     "cup": "cup",
+    "wine glass": "cup",
     "bottle": "bottle",
     "book": "book",
     "banana": "banana",
@@ -323,19 +375,153 @@ def generate_options(target_label, all_labels):
     random.shuffle(options)
     return options
 
+class _AsyncCamera:
+    def __init__(self, index=0, width=1280, height=720):
+        self.cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+        if not self.cap or not self.cap.isOpened():
+            self.cap = cv2.VideoCapture(index)
+        if self.cap and self.cap.isOpened():
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            self.cap.set(cv2.CAP_PROP_FPS, 60)
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.lock = threading.Lock()
+        self.frame = None
+        self.running = True
+        if self.cap and self.cap.isOpened():
+            ret, f = self.cap.read()
+            if ret and f is not None:
+                self.frame = f
+            threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while self.running and self.cap and self.cap.isOpened():
+            ret, f = self.cap.read()
+            if ret and f is not None:
+                with self.lock:
+                    self.frame = f
+            else:
+                time.sleep(0.005)
+
+    def isOpened(self):
+        return self.cap is not None and self.cap.isOpened()
+
+    def read(self):
+        with self.lock:
+            if self.frame is not None:
+                return True, self.frame.copy()
+        return False, None
+
+    def release(self):
+        self.running = False
+        if self.cap:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+
+
+class _AsyncYoloWorker:
+    def __init__(self, model):
+        self.model = model
+        self.class_names = model.names
+        self.lock = threading.Lock()
+        self.input_frame = None
+        self.src_size = (SCREEN_WIDTH, SCREEN_HEIGHT)
+        self.detections = []
+        self.has_new = threading.Event()
+        self.running = True
+        self._last_post = 0.0
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def clear(self):
+        with self.lock:
+            self.detections = []
+            self.input_frame = None
+
+    def post(self, frame):
+        now = time.perf_counter()
+        if (now - self._last_post) < 0.085:
+            return
+        self._last_post = now
+        sh, sw = frame.shape[:2]
+        small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_LINEAR) if sw > 640 else frame.copy()
+        with self.lock:
+            self.input_frame = small
+            self.src_size = (sw, sh)
+        self.has_new.set()
+
+    def get(self):
+        with self.lock:
+            return list(self.detections)
+
+    def _worker(self):
+        try:
+            import torch
+            torch.set_num_threads(min(4, max(2, (os.cpu_count() or 4) // 2)))
+            dummy = np.zeros((384, 384, 3), dtype=np.uint8)
+            self.model.predict(dummy, imgsz=384, conf=0.35, device='cpu', verbose=False)
+        except Exception:
+            pass
+
+        while self.running:
+            if not self.has_new.wait(timeout=0.1):
+                continue
+            self.has_new.clear()
+            with self.lock:
+                if self.input_frame is None:
+                    continue
+                f_proc = self.input_frame
+                sw, sh = self.src_size
+            try:
+                res = self.model.predict(
+                    f_proc, imgsz=INFERENCE_SIZE, conf=CONF_THRESHOLD,
+                    device='cpu', verbose=False
+                )
+                ph, pw = f_proc.shape[:2]
+                sx, sy = sw / float(max(1, pw)), sh / float(max(1, ph))
+                frame_area = sw * sh
+                out = []
+                if res and res[0].boxes is not None:
+                    for box in res[0].boxes:
+                        cls_id = int(box.cls[0])
+                        conf = float(box.conf[0])
+                        raw_label = self.class_names.get(cls_id, "?").lower()
+                        if raw_label not in TARGET_MAPPING:
+                            continue
+                        min_req = PER_CLASS_MIN_CONF.get(raw_label, CONF_THRESHOLD)
+                        if conf < min_req:
+                            continue
+                        label = TARGET_MAPPING[raw_label]
+                        bx1, by1, bx2, by2 = map(float, box.xyxy[0])
+                        x1, y1, x2, y2 = int(bx1 * sx), int(by1 * sy), int(bx2 * sx), int(by2 * sy)
+                        bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+                        area = bw * bh
+                        if area > frame_area * 0.48 or area < 2600:
+                            continue
+                        if label == "cell phone":
+                            if bw > bh * 2.15 and area > frame_area * 0.12:
+                                continue
+                            if y2 >= int(sh * 0.98) and bw > int(sw * 0.45):
+                                continue
+                        out.append((label, conf, (x1, y1, x2, y2)))
+                with self.lock:
+                    self.detections = out
+            except Exception:
+                pass
+
+
 def main():
     print("Loading YOLO model...")
     model = YOLO("yolov8n.pt")
-    class_names = model.names
+    detector = _AsyncYoloWorker(model)
 
-    cap = cv2.VideoCapture(0)
+    cap = _AsyncCamera(0, 1280, 720)
     if not cap.isOpened():
+        detector.running = False
         print("Could not open webcam.")
         return
-        
-    # Request higher resolution from webcam if available
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
     if not VOICE_AVAILABLE:
         print("pyttsx3 not installed — no spoken prompts.")
@@ -352,73 +538,75 @@ def main():
     response_times = []
     last_frame = None
     state = STATE_IDLE
+    shown_objects = set()
+    idle_cooldown_until = 0.0
 
     candidate_label = None
     candidate_start = None
     target_label = None
     ask_start = None
-    
+
     current_options = []
-    
+
     feedback_text = ""
     feedback_sub = ""
     feedback_start = None
-    
+
     global _clicked_point, _mouse_pos
-    
+
     last_time = time.time()
 
     while True:
         success, frame = cap.read()
-        if not success:
-            break
+        if not success or frame is None:
+            time.sleep(0.005)
+            continue
         frame = cv2.flip(frame, 1)
-        
+
         # Crop and resize to fill fullscreen exactly without distortion
         h, w = frame.shape[:2]
         target_aspect = SCREEN_WIDTH / SCREEN_HEIGHT
         frame_aspect = w / h
-        
-        if frame_aspect > target_aspect:
-            new_w = int(h * target_aspect)
-            offset = (w - new_w) // 2
-            frame = frame[:, offset:offset+new_w]
-        else:
-            new_h = int(w / target_aspect)
-            offset = (h - new_h) // 2
-            frame = frame[offset:offset+new_h, :]
-            
-        frame = cv2.resize(frame, (SCREEN_WIDTH, SCREEN_HEIGHT))
+
+        if abs(frame_aspect - target_aspect) > 0.02:
+            if frame_aspect > target_aspect:
+                new_w = int(h * target_aspect)
+                offset = (w - new_w) // 2
+                frame = frame[:, offset:offset+new_w]
+            else:
+                new_h = int(w / target_aspect)
+                offset = (h - new_h) // 2
+                frame = frame[offset:offset+new_h, :]
+
         h, w = frame.shape[:2]
+        if w != SCREEN_WIDTH or h != SCREEN_HEIGHT:
+            frame = cv2.resize(frame, (SCREEN_WIDTH, SCREEN_HEIGHT))
+            h, w = frame.shape[:2]
         last_frame = frame
 
         now = time.time()
-        dt = now - last_time
+        dt = max(0.001, min(0.08, now - last_time))
         last_time = now
 
         click = _clicked_point
         _clicked_point = None
 
-        results = model.predict(frame, imgsz=INFERENCE_SIZE, conf=CONF_THRESHOLD, verbose=False)
-        detections = results[0].boxes
+        if state in (STATE_IDLE, STATE_ASKING):
+            detector.post(frame)
+        detected_boxes = detector.get()
 
         best_label, best_conf, best_box = None, 0.0, None
-        detected_boxes = []
-
-        if detections is not None:
-            for box in detections:
-                cls_id = int(box.cls[0])
-                conf = float(box.conf[0])
-                raw_label = class_names.get(cls_id, "?").lower()
-                if raw_label not in TARGET_MAPPING:
-                    continue
-                label = TARGET_MAPPING[raw_label]
-                x1, y1, x2, y2 = map(int, box.xyxy[0])
-                detected_boxes.append((label, conf, (x1, y1, x2, y2)))
-                if conf > best_conf:
+        shown_boxes = []
+        fresh_boxes = []
+        for label, conf, box in detected_boxes:
+            if label in shown_objects:
+                shown_boxes.append((label, conf, box))
+            else:
+                fresh_boxes.append((label, conf, box))
+                if conf > best_conf and now >= idle_cooldown_until:
                     best_conf = conf
                     best_label = label
-                    best_box = (x1, y1, x2, y2)
+                    best_box = box
 
         progress = None
         progress_color = None
@@ -426,8 +614,13 @@ def main():
         sub_text = ""
 
         if state == STATE_IDLE:
-            for label, conf, box in detected_boxes:
+            for label, conf, box in fresh_boxes:
                 draw_detection_box(frame, *box, label, conf, False, now, reveal_label=False)
+            for label, conf, box in shown_boxes:
+                x1, y1, x2, y2 = box
+                cv2.rectangle(frame, (x1, y1), (x2, y2), (40, 165, 255), 3, lineType=cv2.LINE_AA)
+                cv2.putText(frame, f"{label.upper()} - ALREADY SHOWN", (x1, max(35, y1 - 12)),
+                            cv2.FONT_HERSHEY_DUPLEX, 0.72, (40, 165, 255), 2, lineType=cv2.LINE_AA)
 
             if best_label is not None:
                 if best_label == candidate_label:
@@ -448,8 +641,12 @@ def main():
                 candidate_label = None
                 candidate_start = None
 
-            status_text = "Show me a toy or object!"
-            sub_text = "Hold it up to the camera..."
+            if shown_boxes and best_label is None:
+                status_text = "Already shown! Show a NEW object!"
+                sub_text = "Hold up a different toy or item..."
+            else:
+                status_text = "Show me a NEW toy or object!"
+                sub_text = "Hold it up to the camera..."
 
         elif state == STATE_ASKING:
             for label, conf, box in detected_boxes:
@@ -508,6 +705,8 @@ def main():
                         speak_async(f"Oops! That is a {target_label}!")
                         play_wrong_sound()
                     
+                    if target_label:
+                        shown_objects.add(target_label)
                     state = STATE_FEEDBACK
                     feedback_start = now
 
@@ -516,6 +715,8 @@ def main():
                 feedback_sub = f"This is a {target_label}."
                 speak_async(f"Time's up! That's a {target_label}!")
                 play_wrong_sound()
+                if target_label:
+                    shown_objects.add(target_label)
                 state = STATE_FEEDBACK
                 feedback_start = now
 
@@ -530,10 +731,14 @@ def main():
             sub_text = feedback_sub
 
             if (now - feedback_start) * 1000 >= FEEDBACK_DISPLAY_MS:
+                if target_label:
+                    shown_objects.add(target_label)
                 state = STATE_IDLE
                 candidate_label = None
                 candidate_start = None
                 target_label = None
+                idle_cooldown_until = now + 0.45
+                detector.clear()
 
         update_and_draw_confetti(frame, dt)
         draw_hud(frame, score, status_text, sub_text, progress, progress_color, now)
@@ -545,6 +750,9 @@ def main():
         key = cv2.waitKey(1) & 0xFF
         if key == ord('q'):
             break
+
+    detector.running = False
+    cap.release()
 
     # Show attractive Level 2 4-second quit card before closing
     if last_frame is None:

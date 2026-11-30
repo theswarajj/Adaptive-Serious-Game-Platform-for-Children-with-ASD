@@ -8,13 +8,17 @@ import math
 import numpy as np
 import threading
 import winsound
-from game_card import show_quit_card, format_time
+from typing import Optional, Dict
+from game_card import show_quit_card, format_time, draw_star
 
 def play_success_sound():
     def sound():
-        winsound.Beep(600, 150)
-        winsound.Beep(800, 150)
-        winsound.Beep(1200, 300)
+        try:
+            winsound.Beep(600, 150)
+            winsound.Beep(800, 150)
+            winsound.Beep(1200, 300)
+        except Exception:
+            pass
     threading.Thread(target=sound, daemon=True).start()
 
 NOSE_TIP = 1  # MediaPipe Face Mesh landmark used as the "head position" point
@@ -145,18 +149,20 @@ def spawn_face_target(frame_width, frame_height):
 
 def draw_cartoon_face(frame, x, y, progress, t):
     # Pulsing scale animation — face gently "breathes"
-    pulse = 1.0 + 0.08 * math.sin(t * 4.0)
+    pulse = 1.0 + 0.06 * math.sin(t * 4.0)
     r = int(FACE_RADIUS * pulse)
 
-    # Soft glow behind face (multi-layered)
-    overlay = frame.copy()
-    cv2.circle(overlay, (x, y), r + 35, (0, 150, 255), -1)
-    cv2.circle(overlay, (x, y), r + 15, (100, 240, 255), -1)
-    cv2.addWeighted(overlay, 0.25, frame, 0.75, 0, frame)
+    # Rotating 5-point golden star aura halo behind face
+    draw_star(frame, x, y, int(r * 1.42), int(r * 0.88), (40, 175, 255), fill=True, rot_angle=t * 0.55)
 
-    # Head (warm yellow)
-    cv2.circle(frame, (x, y), r, (80, 220, 255), -1)
-    cv2.circle(frame, (x, y), r, (255, 255, 255), 3)
+    # Soft glow ring behind face
+    overlay = frame.copy()
+    cv2.circle(overlay, (x, y), r + 18, (100, 240, 255), -1)
+    cv2.addWeighted(overlay, 0.22, frame, 0.78, 0, frame)
+
+    # Head (warm golden star face)
+    cv2.circle(frame, (x, y), int(r * 0.88), (80, 222, 255), -1, cv2.LINE_AA)
+    cv2.circle(frame, (x, y), int(r * 0.88), (255, 255, 255), 3, cv2.LINE_AA)
 
     # Eyes
     eye_dx = int(r * 0.33)
@@ -179,21 +185,22 @@ def draw_cartoon_face(frame, x, y, progress, t):
     cv2.ellipse(frame, (x, y + eye_dy), (int(r * 0.5), int(r * 0.33)),
                 0, 0, 180, (40, 40, 40), 3)
 
-    # Progress ring — gradient from yellow to green
+    # Progress ring — gradient from yellow to green + hold percentage cue
     if progress > 0:
         angle = int(360 * progress)
-        # Draw multi-colored arc segments
         segments = max(1, angle // 10)
         for i in range(segments):
             seg_start = int(i * (angle / segments))
             seg_end = int((i + 1) * (angle / segments))
             frac = i / max(1, segments - 1)
-            # Yellow (0,255,255) -> Green (0,255,0) in BGR
             g = 255
             b = int(255 * (1 - frac))
             ring_color = (0, g, b)
-            cv2.ellipse(frame, (x, y), (r + 14, r + 14),
-                        -90, seg_start, seg_end, ring_color, 6)
+            cv2.ellipse(frame, (x, y), (r + 16, r + 16),
+                        -90, seg_start, seg_end, ring_color, 7)
+        pct_txt = f"HOLD {int(progress * 100)}%"
+        (ptw, _), _ = cv2.getTextSize(pct_txt, cv2.FONT_HERSHEY_DUPLEX, 0.54, 2)
+        cv2.putText(frame, pct_txt, (x - ptw // 2, y + r + 42), cv2.FONT_HERSHEY_DUPLEX, 0.54, (120, 255, 170), 2, cv2.LINE_AA)
 
 
 def draw_proximity_arrow(frame, head_px, target, frame_w, frame_h):

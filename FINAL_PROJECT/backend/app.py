@@ -1252,25 +1252,23 @@ def api_game_status(game_id: str, child_id: str):
 import queue
 
 @app.get("/api/games/{game_id}/stream")
-async def api_game_stream(game_id: str, child_id: str = "demo-child"):
-    """Stream live OpenCV game video feed directly into the browser via MJPEG at solid 30+ FPS."""
+async def api_game_stream(game_id: str, request: Request, child_id: str = "demo-child"):
+    """Stream live OpenCV game video feed directly into the browser via MJPEG with zero-poll condition wakeup."""
     session = stream_manager.get_or_create(game_id, child_id)
 
     async def generate():
         last_id = -1
         try:
             while session.is_running:
-                frame_bytes, frame_id = session.broadcaster.get_latest_with_id()
+                if await request.is_disconnected():
+                    break
+                frame_bytes, frame_id = await asyncio.to_thread(session.broadcaster.wait_next, last_id, 0.12)
                 if frame_bytes and frame_id != last_id:
                     last_id = frame_id
-                    content_len = len(frame_bytes)
                     yield (b'--frame\r\n'
                            b'Content-Type: image/jpeg\r\n'
-                           b'Content-Length: ' + str(content_len).encode() + b'\r\n\r\n' +
+                           b'Content-Length: ' + str(len(frame_bytes)).encode() + b'\r\n\r\n' +
                            frame_bytes + b'\r\n')
-                    await asyncio.sleep(0.002)
-                else:
-                    await asyncio.sleep(0.005)
         except (asyncio.CancelledError, GeneratorExit):
             pass
         except Exception:

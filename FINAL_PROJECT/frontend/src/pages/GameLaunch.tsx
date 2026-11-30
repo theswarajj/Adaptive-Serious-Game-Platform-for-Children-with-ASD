@@ -6,7 +6,21 @@ import { getGameById, LEVEL_INFO } from '../data/games'
 import EvaluationGameCard, { EvaluationGameStats } from '../components/EvaluationGameCard'
 import GameIntroOutro from '../components/GameIntroOutro'
 import NutmegMascot from '../components/NutmegMascot'
+import { PremiumSceneArtwork, getPremiumCardTheme } from '../components/PremiumGameCard'
 import SquirrelGuideCompanion from '../components/SquirrelGuideCompanion'
+import { AmbientAuroraBg } from '../components/PremiumMotion'
+import {
+  ArrowLeft,
+  Camera,
+  Mic,
+  Box,
+  CheckCircle2,
+  Play,
+  Monitor,
+  GraduationCap,
+  Target,
+  Hand,
+} from 'lucide-react'
 import {
   playTapSound,
   playBubblePop,
@@ -56,6 +70,7 @@ export default function GameLaunch() {
   })
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [streamKey, setStreamKey] = useState(0)
+  const [iframeKey, setIframeKey] = useState(0)
   const [isReloading, setIsReloading] = useState(false)
   const [isStreamLoaded, setIsStreamLoaded] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
@@ -66,7 +81,7 @@ export default function GameLaunch() {
   const [isAssignmentLoaded, setIsAssignmentLoaded] = useState(false)
   const [clickRipples, setClickRipples] = useState<{ id: number; xPct: number; yPct: number }[]>([])
   const [scorePopKey, setScorePopKey] = useState(0)
-  const { soundEnabled } = useSensoryStore()
+  const { soundEnabled, calmMode } = useSensoryStore()
   const playerContainerRef = useRef<HTMLDivElement>(null)
   const lastSpokenRef = useRef<string>('')
   const lastScoreRef = useRef<number>(0)
@@ -160,19 +175,47 @@ export default function GameLaunch() {
       try {
         const stats = await apiStreamStatus(game.id, effectiveChildId)
         if (stats && stats.is_running) {
-          setStreamStats({
-            score: stats.score ?? 0,
-            streak: stats.streak ?? 0,
-            status: stats.status,
-            fps: stats.fps ?? 30,
-            resolution: stats.resolution ?? '1280x720 HD',
+          const nextScore = stats.score ?? 0
+          const nextStreak = stats.streak ?? 0
+          const nextStatus = stats.status
+          const nextFps = stats.fps ?? 30
+          const nextRes = stats.resolution ?? '1280x720 HD'
+          setStreamStats((prev) => {
+            if (
+              prev.score === nextScore &&
+              prev.streak === nextStreak &&
+              prev.status === nextStatus &&
+              Math.abs((prev.fps ?? 0) - nextFps) < 0.8 &&
+              prev.resolution === nextRes
+            ) {
+              return prev
+            }
+            return {
+              score: nextScore,
+              streak: nextStreak,
+              status: nextStatus,
+              fps: nextFps,
+              resolution: nextRes,
+            }
           })
-          setEvaluationStats((prev) => ({ ...prev, ...(stats as unknown as EvaluationGameStats) }))
+          setEvaluationStats((prev) => {
+            const prevRec = prev as unknown as Record<string, unknown>
+            const nextRec = stats as unknown as Record<string, unknown>
+            if (
+              prevRec.score === nextRec.score &&
+              prevRec.rounds_completed === nextRec.rounds_completed &&
+              prevRec.streak === nextRec.streak &&
+              Math.abs(Number(prevRec.duration ?? 0) - Number(nextRec.duration ?? 0)) < 1.0
+            ) {
+              return prev
+            }
+            return { ...prev, ...(stats as unknown as EvaluationGameStats) }
+          })
         }
       } catch {
         // Stream not polling or backend busy
       }
-    }, 350)
+    }, 450)
 
     return () => clearInterval(interval)
   }, [gameState, playMode, game, effectiveChildId])
@@ -184,23 +227,41 @@ export default function GameLaunch() {
     const handleMessage = (e: MessageEvent) => {
       if (!e.data) return
 
+      if (e.data.type === 'game:finish_now' && e.data.gameId === game.id) {
+        if (e.data.metrics) {
+          setEvaluationStats((prev) => ({ ...prev, ...e.data.metrics }))
+        }
+        handleOutroComplete()
+        return
+      }
+
       if (e.data.gameId === 'shopping-adventure' && e.data.type === 'game:completed') {
         const metrics = e.data.metrics || {}
+        const dur = metrics.duration_seconds ?? metrics.duration ?? 60
         setEvaluationStats((prev) => ({
           ...prev,
           score: metrics.score ?? 95,
+          duration: dur,
           items_collected: metrics.items_collected ?? 4,
-          duration_seconds: metrics.duration_seconds ?? 60,
+          items_needed: metrics.items_needed ?? 4,
+          duration_seconds: dur,
           accuracy_pct: metrics.accuracy_pct ?? 96,
-          social_score: metrics.social_score ?? 100,
+          cashier_dialogue_ok: metrics.cashier_dialogue_ok,
+          cashier_dialogue_total: metrics.cashier_dialogue_total,
+          wrong_talk: metrics.wrong_talk ?? 0,
+          hints_used: metrics.hints_used ?? 0,
+          total_spent: metrics.total_spent,
+          social_score: metrics.social_score,
           wrong_picks: metrics.wrong_picks ?? 0,
         }))
         handleFinish()
       } else if (e.data.gameId === 'community-travel-simulator' && e.data.type === 'game:completed') {
         const metrics = e.data.metrics || {}
+        const dur = metrics.duration_seconds ?? e.data.duration ?? 65
         setEvaluationStats((prev) => ({
           ...prev,
           score: metrics.score ?? 100,
+          duration: dur,
           destination: metrics.destination ?? 'Library',
           route_number: metrics.route_number ?? 12,
           fare_paid: metrics.fare_paid ?? 20,
@@ -208,20 +269,24 @@ export default function GameLaunch() {
           completed_stages: metrics.completed_stages ?? 6,
           total_stages: 6,
           accuracy_pct: metrics.accuracy_pct ?? 100,
+          incorrect_selections: metrics.incorrect_selections ?? 0,
           hints_used: metrics.hints_used ?? 0,
-          duration_seconds: metrics.duration_seconds ?? 65,
+          duration_seconds: dur,
         }))
         handleFinish()
       } else if (e.data.gameId === 'school-day-simulator' && e.data.type === 'game:completed') {
         const metrics = e.data.metrics || {}
+        const dur = metrics.duration_seconds ?? e.data.duration ?? 80
         setEvaluationStats((prev) => ({
           ...prev,
           score: metrics.score ?? 100,
+          duration: dur,
           tasks_completed: metrics.tasks_completed ?? 8,
           total_tasks: 8,
           accuracy_pct: metrics.accuracy_pct ?? 100,
+          incorrect_selections: metrics.incorrect_selections ?? 0,
           hints_used: metrics.hints_used ?? 0,
-          duration_seconds: metrics.duration_seconds ?? 80,
+          duration_seconds: dur,
           social_rating: metrics.social_rating ?? 'Friendly & Cooperative Student',
         }))
         handleFinish()
@@ -363,7 +428,7 @@ export default function GameLaunch() {
       if (recognition) {
         try {
           recognition.abort()
-        } catch {}
+        } catch { }
       }
       setIsListeningMic(false)
       setLiveSpeech('')
@@ -412,7 +477,7 @@ export default function GameLaunch() {
           </div>
           <h2 className="font-[var(--font-fun)] font-bold text-2xl text-slate-800">Activity Hidden for Now</h2>
           <p className="text-slate-600 text-sm leading-relaxed">
-            Your educator has designed a customized learning quest for you. 
+            Your educator has designed a customized learning quest for you.
             <span className="font-bold text-slate-800"> "{game.name}"</span> is currently hidden to keep your learning path calm and focused.
           </p>
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -441,7 +506,7 @@ export default function GameLaunch() {
           </div>
           <h2 className="font-[var(--font-fun)] font-bold text-2xl text-slate-800">Step Locked in Sequence!</h2>
           <p className="text-slate-600 text-sm leading-relaxed">
-            Please complete your previous step first before unlocking <span className="font-bold text-slate-800">"{game.name}"</span>. 
+            Please complete your previous step first before unlocking <span className="font-bold text-slate-800">"{game.name}"</span>.
             Step-by-step progress ensures your skills grow steadily!
           </p>
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -567,16 +632,16 @@ export default function GameLaunch() {
           }))
         }
       })
-      .catch(() => {})
+      .catch(() => { })
   }
 
   const toggleFullscreen = () => {
     if (!playerContainerRef.current) return
     if (!document.fullscreenElement) {
-      playerContainerRef.current.requestFullscreen().catch(() => {})
+      playerContainerRef.current.requestFullscreen().catch(() => { })
       setIsFullscreen(true)
     } else {
-      document.exitFullscreen().catch(() => {})
+      document.exitFullscreen().catch(() => { })
       setIsFullscreen(false)
     }
   }
@@ -588,13 +653,13 @@ export default function GameLaunch() {
     const iframeSrc = isSchool
       ? '/games/school-day-simulator/index.html'
       : isTravel
-      ? '/games/community-travel-simulator/index.html'
-      : '/games/shopping-adventure/index.html'
+        ? '/games/community-travel-simulator/index.html'
+        : '/games/shopping-adventure/index.html'
     const badgeLabel = isSchool
       ? 'Level 5 3D School Campus'
       : isTravel
-      ? 'Level 5 3D Community Bus'
-      : 'Level 5 3D Supermarket'
+        ? 'Level 5 3D Community Bus'
+        : 'Level 5 3D Supermarket'
 
     return (
       <div className="fixed inset-0 bg-slate-950 z-50 flex flex-col select-none">
@@ -607,8 +672,22 @@ export default function GameLaunch() {
             <span className="badge-fun bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs">
               {badgeLabel}
             </span>
+            <span className="hidden lg:inline-flex items-center px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-slate-300 text-[11px] font-bold">
+              WASD / Arrows + Drag to Look • E / Click to Interact
+            </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => {
+                playTapSound()
+                setIframeKey((k) => k + 1)
+              }}
+              className="btn-3d btn-3d-blue text-xs px-3 py-2 text-white flex items-center gap-1.5 cursor-pointer"
+              title="Restart 3D simulation"
+            >
+              <span>🔄</span>
+              <span className="hidden sm:inline">Restart 3D</span>
+            </button>
             <button
               onClick={() => {
                 playTapSound()
@@ -627,12 +706,12 @@ export default function GameLaunch() {
               }}
               className="btn-3d btn-3d-green text-xs px-4 py-2 text-white cursor-pointer"
             >
-              ✅ I'm Done!
+              ✅ I&apos;m Done!
             </button>
             <button
               onClick={async () => {
                 playTapSound()
-                try { await apiStopGame(game.id, effectiveChildId) } catch {}
+                try { await apiStopGame(game.id, effectiveChildId) } catch { }
                 if (role === 'teacher') {
                   navigate('/teacher')
                 } else {
@@ -647,6 +726,7 @@ export default function GameLaunch() {
           </div>
         </div>
         <iframe
+          key={iframeKey}
           src={iframeSrc}
           className="flex-1 w-full border-none bg-black"
           title={game.name}
@@ -730,7 +810,7 @@ export default function GameLaunch() {
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="font-[var(--font-fun)] font-extrabold text-lg leading-tight tracking-wide">{game.name}</h2>
-                <span className="badge-fun text-xs text-white" style={{backgroundColor: levelInfo.color}}>
+                <span className="badge-fun text-xs text-white" style={{ backgroundColor: levelInfo.color }}>
                   Level {game.level}
                 </span>
               </div>
@@ -768,9 +848,8 @@ export default function GameLaunch() {
                 playFilterSelectSound()
                 setIsMuted(m => !m)
               }}
-              className={`btn-3d text-xs px-3.5 py-2 ${
-                isMuted ? 'btn-3d-slate text-slate-400' : 'btn-3d-blue text-sky-100'
-              }`}
+              className={`btn-3d text-xs px-3.5 py-2 ${isMuted ? 'btn-3d-slate text-slate-400' : 'btn-3d-blue text-sky-100'
+                }`}
               title={isMuted ? 'Unmute game sounds & voice' : 'Mute game sounds & voice'}
             >
               <span>{isMuted ? '🔇 Muted' : '🔊 SFX ON'}</span>
@@ -831,7 +910,7 @@ export default function GameLaunch() {
             <button
               onClick={async () => {
                 playTapSound()
-                try { await apiStopGame(game.id, effectiveChildId) } catch {}
+                try { await apiStopGame(game.id, effectiveChildId) } catch { }
                 if (role === 'teacher') {
                   navigate('/teacher')
                 } else {
@@ -881,9 +960,8 @@ export default function GameLaunch() {
                 setIsStreamLoaded(false)
                 setTimeout(() => setStreamKey(k => k + 1), 2000)
               }}
-              className={`w-full h-full select-none cursor-crosshair block transition-all duration-300 ${
-                viewMode === 'fill' ? 'object-cover' : 'object-contain'
-              }`}
+              className={`w-full h-full select-none cursor-crosshair block transition-all duration-300 ${viewMode === 'fill' ? 'object-cover' : 'object-contain'
+                }`}
             />
 
             {/* Tactile Click Ripple Feedback Overlays */}
@@ -945,58 +1023,58 @@ export default function GameLaunch() {
                 {liveSpeech && (
                   <span className="flex items-center gap-1 text-amber-300 animate-pulse">
                     <span className="inline-block w-1.5 h-3 bg-amber-400 rounded-full animate-bounce" />
-                    <span className="inline-block w-1.5 h-4 bg-amber-400 rounded-full animate-bounce" style={{animationDelay:'0.1s'}} />
-                    <span className="inline-block w-1.5 h-2 bg-amber-400 rounded-full animate-bounce" style={{animationDelay:'0.2s'}} />
+                    <span className="inline-block w-1.5 h-4 bg-amber-400 rounded-full animate-bounce" style={{ animationDelay: '0.1s' }} />
+                    <span className="inline-block w-1.5 h-2 bg-amber-400 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }} />
                   </span>
                 )}
                 <span>
-                {game.id === 'emotion-mirror'
-                  ? '🎭 Match the face & watch magical AR props appear!'
-                  : game.id === 'body-says-it'
-                  ? '🧍 Watch the body language & hold up 1-4 fingers (or tap a card)!'
-                  : game.id === 'object-quest'
-                  ? liveSpeech
-                    ? `🗣️ Hearing: "${liveSpeech}"`
-                    : isListeningMic
-                    ? '🎙️ Mic Active • Hold object or tap screen to scan!'
-                    : '🔍 Hold an object up to camera, tap to scan, or speak your answer!'
-                  : game.id === 'talk-and-build'
-                  ? liveSpeech
-                    ? `🗣️ Hearing: "${liveSpeech}"`
-                    : isListeningMic
-                    ? '🎙️ Mic Active • Speak aloud or tap a candy button!'
-                    : '🐿️ Talk to Nutmeg the Squirrel or tap your answers!'
-                  : game.id === 'describe-the-scene'
-                  ? liveSpeech
-                    ? `🗣️ Hearing: "${liveSpeech}"`
-                    : isListeningMic
-                    ? '🎙️ Mic Active • Describe what you see in the video or tap a card!'
-                    : '🎬 Watch the scene and describe what is happening!'
-                  : game.id === 'object-quest-see-say' || game.id === 'object-quest-3'
-                  ? liveSpeech
-                    ? `🗣️ Hearing: "${liveSpeech}"`
-                    : isListeningMic
-                    ? "🎙️ Mic Active • Say the object's name or tap a candy card!"
-                    : "🔍 Look at the video and say what you see, or tap a candy card!"
-                  : game.id === 'look-point-share' || game.id.includes('point')
-                  ? (evaluationStats as any)?.target_animal
-                    ? `👉 Point to the ${String((evaluationStats as any).target_animal).toUpperCase()}!`
-                    : '👆 Point with your index finger at the animal, or tap it on screen!'
-                  : game.id === 'my-turn-your-turn' || game.id.includes('turn')
-                  ? (evaluationStats as any)?.turn_state === 'green'
-                    ? '🟢 GREEN LIGHT! RAISE YOUR HAND NOW!'
-                    : (evaluationStats as any)?.turn_state === 'red'
-                    ? '🛑 RED LIGHT! Keep hands down and wait your turn!'
-                    : '🔄 Watch the traffic light and take turns!'
-                  : game.id === 'copy-my-move' || game.id.includes('copy') || game.id.includes('echo')
-                  ? (evaluationStats as any)?.current_gesture
-                    ? `🤹 Do this: ${String((evaluationStats as any).current_gesture)}!`
-                    : '🤹 Mirror the stick figure pose or hand sign in front of the camera!'
-                  : game.id === 'follow-the-star'
-                  ? '⭐ Move your hand to guide the star along the trail!'
-                  : game.id === 'pattern-trail'
-                  ? '✏️ Trace the glowing shape smoothly with your index finger!'
-                  : '🫧 Tap or pinch bubbles to pop them!'}
+                  {game.id === 'emotion-mirror'
+                      ? '🎭 Mirror the face (or tap top-right card) to unlock magical AR props!'
+                      : game.id === 'body-says-it'
+                          ? '🧍 Watch body clues & hold 1–4 fingers (or tap an option card)!'
+                          : game.id === 'object-quest'
+                            ? liveSpeech
+                              ? `🗣️ Hearing: "${liveSpeech}"`
+                              : isListeningMic
+                                  ? '🎙️ Mic Active • Hold object or tap Scan to discover everyday items!'
+                                  : '🔍 Show object to camera, tap Scan, or speak/tap the matching card!'
+                            : game.id === 'talk-and-build'
+                              ? liveSpeech
+                                ? `🗣️ Hearing: "${liveSpeech}"`
+                                : isListeningMic
+                                  ? '🎙️ Mic Active • Speak aloud or tap a candy button!'
+                                  : '🐿️ Talk to Nutmeg the Squirrel or tap your answers!'
+                              : game.id === 'describe-the-scene'
+                                ? liveSpeech
+                                  ? `🗣️ Hearing: "${liveSpeech}"`
+                                  : isListeningMic
+                                    ? '🎙️ Mic Active • Describe what you see in the video or tap a card!'
+                                    : '🎬 Watch the scene and describe it aloud or tap a starter card!'
+                                : game.id === 'object-quest-see-say' || game.id === 'object-quest-3'
+                                  ? liveSpeech
+                                    ? `🗣️ Hearing: "${liveSpeech}"`
+                                    : isListeningMic
+                                      ? "🎙️ Mic Active • Say the object's name or tap a candy card!"
+                                      : "🔍 Look at the video and say what you see, or tap a candy card!"
+                                  : game.id === 'look-point-share' || game.id.includes('point')
+                                    ? (evaluationStats as any)?.target_animal
+                                      ? `👉 Point to the ${String((evaluationStats as any).target_animal).toUpperCase()}!`
+                                      : '👆 Point with your index finger at the animal, or tap it on screen!'
+                                    : game.id === 'my-turn-your-turn' || game.id.includes('turn')
+                                      ? (evaluationStats as any)?.turn_state === 'green'
+                                        ? '🟢 GREEN LIGHT! RAISE YOUR HAND OR TAP NOW!'
+                                        : (evaluationStats as any)?.turn_state === 'red'
+                                          ? '🛑 RED LIGHT! Keep still and wait for GREEN!'
+                                          : '🚦 Watch the signal light and take turns!'
+                                      : game.id === 'copy-my-move' || game.id.includes('copy') || game.id.includes('echo')
+                                        ? (evaluationStats as any)?.current_gesture
+                                          ? `🤹 Do this: ${String((evaluationStats as any).current_gesture)} (or tap Practice / Skip)!`
+                                          : '🤹 Mirror the pose in front of the camera or tap Practice!'
+                                        : game.id === 'follow-the-star'
+                                          ? '⭐ Keep your nose reticle (or tap) on the glowing Starlight!'
+                                          : game.id === 'pattern-trail'
+                                            ? '✏️ Follow the glowing firefly orb along the path or tap to advance!'
+                                            : '🫧 Pinch thumb + index (or tap) — every 5th balloon is a Golden Star!'}
                 </span>
               </div>
               <span className="text-white/30">•</span>
@@ -1065,7 +1143,7 @@ export default function GameLaunch() {
     return (
       <div className="min-h-screen bg-playground flex items-center justify-center p-6">
         <div className="duo-card p-10 text-center max-w-lg animate-fadeInUp">
-          <div className="w-24 h-24 rounded-3xl flex items-center justify-center text-5xl mx-auto mb-6 animate-pulse-ring" style={{background: `linear-gradient(135deg, ${levelInfo.color}30, ${levelInfo.color}15)`}}>
+          <div className="w-24 h-24 rounded-3xl flex items-center justify-center text-5xl mx-auto mb-6 animate-pulse-ring" style={{ background: `linear-gradient(135deg, ${levelInfo.color}30, ${levelInfo.color}15)` }}>
             {game.icon}
           </div>
           <h2 className="font-[var(--font-fun)] font-bold text-2xl mb-3">{game.name}</h2>
@@ -1102,16 +1180,24 @@ export default function GameLaunch() {
 
   // ─── Done: Premium Kid-Friendly Evaluation Game Card ─────────
   if (gameState === 'done') {
+    const isLevel1 = game.level === 1
     const isLevel2 = game.level === 2
     const isLevel3 = game.level === 3
+    const isLevel4 = game.level === 4
+    const isLevel5 = game.level === 5
     return (
-      <div className={`min-h-screen ${
-        isLevel3
-          ? 'bg-gradient-to-b from-[#1C1204] via-[#2A1805] to-[#120B02]'
-          : isLevel2
-          ? 'bg-gradient-to-b from-[#080518] via-[#100B29] to-[#0A071E]'
-          : 'bg-playground'
-      } flex items-center justify-center p-4 sm:p-6 transition-colors duration-700`}>
+      <div className={`min-h-screen ${isLevel5
+          ? 'bg-gradient-to-b from-[#041221] via-[#082238] to-[#04111D]'
+          : isLevel4
+            ? 'bg-gradient-to-b from-[#031F16] via-[#063425] to-[#02150E]'
+            : isLevel3
+              ? 'bg-gradient-to-b from-[#1C1204] via-[#2A1805] to-[#120B02]'
+              : isLevel2
+                ? 'bg-gradient-to-b from-[#080518] via-[#100B29] to-[#0A071E]'
+                : isLevel1
+                  ? 'bg-gradient-to-b from-[#061830] via-[#0B2A4A] to-[#07182E]'
+                  : 'bg-playground'
+        } flex items-center justify-center p-4 sm:p-6 transition-colors duration-700`}>
         <EvaluationGameCard
           game={game}
           levelInfo={levelInfo}
@@ -1126,6 +1212,7 @@ export default function GameLaunch() {
               resolution: '1280x720 HD',
             })
             setEvaluationStats({})
+            setIframeKey((k) => k + 1)
             setStage('intro')
             setPlayMode('stream')
             setGameState('playing')
@@ -1137,87 +1224,176 @@ export default function GameLaunch() {
 
   // ─── Launch Page ──────────────────────────────────────
   return (
-    <div className="min-h-screen bg-playground">
-      <nav className="sticky top-0 z-50 backdrop-blur-xl bg-white/80 border-b-3 border-[var(--color-border)]">
-        <div className="max-w-4xl mx-auto px-6 h-14 flex items-center justify-between">
+    <div className="min-h-screen hero-mesh-bg relative overflow-x-hidden">
+      <AmbientAuroraBg />
+
+      <header className="sticky top-0 z-50 px-4 sm:px-6 pt-3">
+        <div className="max-w-4xl mx-auto glass-surface px-4 sm:px-5 h-14 flex items-center justify-between gap-3">
           {role === 'teacher' ? (
-            <Link to="/teacher" className="flex items-center gap-2 no-underline text-indigo-700 hover:text-indigo-900 transition-colors font-extrabold text-sm">
-              ← Back to Educator Console
+            <Link
+              to="/teacher"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl glass-pill hover:bg-white no-underline text-indigo-700 font-bold text-xs sm:text-sm"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Educator Console</span>
             </Link>
           ) : (
-            <Link to="/kid/games" className="flex items-center gap-2 no-underline text-[var(--color-text-light)] hover:text-[var(--color-text)] transition-colors font-bold text-sm">
-              ← Back to Games
+            <Link
+              to="/kid/games"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl glass-pill hover:bg-white no-underline text-slate-700 font-bold text-xs sm:text-sm"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>All Quests</span>
             </Link>
           )}
 
-          {role === 'teacher' && (
-            <span className="px-3 py-1 rounded-full text-xs font-black bg-indigo-100 text-indigo-800 border border-indigo-200 flex items-center gap-1.5">
-              <span>👨‍🏫</span>
-              <span>Teacher Test Preview Mode</span>
+          {role === 'teacher' ? (
+            <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/12 text-indigo-800 border border-indigo-300/60 inline-flex items-center gap-1.5">
+              <GraduationCap className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Teacher Preview Mode</span>
+            </span>
+          ) : (
+            <span className="px-3 py-1 rounded-full text-xs font-bold glass-pill text-slate-600">
+              Level {game.level} • {levelInfo.name}
             </span>
           )}
         </div>
-      </nav>
+      </header>
 
-      <div className="max-w-xl mx-auto px-6 py-10">
+      <div className="max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-10 relative z-10">
         {role === 'teacher' && (
-          <div className="mb-6 p-4 rounded-2xl bg-indigo-50 border-2 border-indigo-200 text-indigo-950 text-xs shadow-xs animate-fadeInUp flex items-start gap-3">
-            <span className="text-2xl shrink-0">👨‍🏫</span>
+          <div className="mb-6 p-4 rounded-2xl glass-surface border border-indigo-200/80 text-indigo-950 text-xs animate-fadeInUp flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-300/60 flex items-center justify-center shrink-0">
+              <GraduationCap className="w-5 h-5 text-indigo-600" />
+            </div>
             <div className="space-y-0.5">
-              <div className="font-extrabold text-sm text-indigo-900">Educator Test Sandbox</div>
-              <p className="text-indigo-700">
-                You are testing <strong>{game.name}</strong> (Level {game.level}). All AI camera tracking, speech models, and interactive controls run live in this preview.
+              <div className="font-[var(--font-display)] font-bold text-sm text-indigo-950">Educator Test Sandbox</div>
+              <p className="text-indigo-700 leading-relaxed">
+                Previewing <strong>{game.name}</strong> (Level {game.level}). Camera tracking, voice recognition, and interactive controls run live.
               </p>
             </div>
           </div>
         )}
 
         {/* Game Header Card */}
-        <div className="clay-card-3d p-8 sm:p-10 text-center mb-6 animate-fadeInUp relative overflow-hidden" style={{background: `linear-gradient(135deg, ${levelInfo.color}18, #FFFFFF)`}}>
-          <div className="flex items-center justify-center gap-4 mb-5">
-            <NutmegMascot mood="excited" size="md" />
-            <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center text-6xl bg-white shadow-xl border-4 animate-float" style={{borderColor: levelInfo.color}}>
-              {game.icon}
-            </div>
-          </div>
-          <div className="flex items-center justify-center gap-2 mb-3">
-            <span className="badge-fun text-white shadow-sm" style={{backgroundColor: levelInfo.color}}>
-              Level {game.level}
-            </span>
-            <span className="badge-fun bg-slate-100 text-slate-600">{levelInfo.name}</span>
-          </div>
-          <h1 className="text-3xl font-black mb-2 font-[var(--font-fun)] text-slate-800">{game.name}</h1>
-          <p className="text-slate-600 text-sm leading-relaxed max-w-sm mx-auto font-medium">{game.description}</p>
-        </div>
+        {game.level >= 1 && game.level <= 5 ? (() => {
+          const cardTheme = getPremiumCardTheme(game.id, game.level, false, role === 'teacher')
+          return (
+            <div className="glass-surface-elevated mb-6 animate-fadeInUp overflow-hidden">
+              {/* Rich Illustrated Scene Header */}
+              <div className="relative h-36 sm:h-40 overflow-hidden" style={{ background: cardTheme.bannerBg }}>
+                <div className="absolute inset-0">
+                  <PremiumSceneArtwork gameId={game.id} calmMode={calmMode} />
+                </div>
+                <div className="absolute inset-x-0 top-0 h-12 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
+                <div className="relative z-10 flex items-center justify-between px-5 pt-4 gap-2">
+                  <span className={`px-3 py-1 rounded-full text-xs font-bold border backdrop-blur-md ${cardTheme.pillText}`}>
+                    Level {game.level} • {levelInfo.name}
+                  </span>
+                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-300/95 text-amber-950 border border-white/70 shadow-xs">
+                    {cardTheme.skillIcon} {cardTheme.skillBadge}
+                  </span>
+                </div>
+              </div>
 
-        {/* What You Need */}
-        <div data-guide="what-needed" className="clay-card-3d p-6 mb-6 animate-fadeInUp" style={{animationDelay:'0.1s'}}>
-          <h3 className="font-[var(--font-fun)] font-black text-xs mb-4 text-slate-500 uppercase tracking-wider">
-            📋 What You&apos;ll Need
+              <div className="px-6 sm:px-8 pb-7 pt-0 text-center relative z-10">
+                <div className="flex items-center justify-center gap-4 -mt-12 mb-4">
+                  <NutmegMascot mood="excited" size="md" />
+                  <div
+                    className={`w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center text-6xl bg-gradient-to-br ${cardTheme.iconBg} shadow-lg border-4 border-white/90 animate-float`}
+                  >
+                    {game.icon}
+                  </div>
+                </div>
+                <h1 className="text-3xl sm:text-4xl font-bold mb-2 font-[var(--font-display)] text-slate-900 tracking-tight">
+                  {game.name}
+                </h1>
+                <p className="text-slate-600 text-sm leading-relaxed max-w-md mx-auto font-medium mb-5">
+                  {game.description}
+                </p>
+                <div className="inline-flex flex-wrap items-center justify-center gap-2">
+                  <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border ${cardTheme.skillBadgeClass}`}>
+                    <Target className="w-3.5 h-3.5 shrink-0" />
+                    <span>{cardTheme.goalText}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-500/12 text-emerald-900 border border-emerald-300/60">
+                    <Hand className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    <span>{cardTheme.playHint}</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          )
+        })() : (
+          <div className="glass-surface-elevated p-8 sm:p-10 text-center mb-6 animate-fadeInUp relative overflow-hidden">
+            <div className="flex items-center justify-center gap-4 mb-5">
+              <NutmegMascot mood="excited" size="md" />
+              <div
+                className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center text-6xl bg-white shadow-lg border-4 animate-float"
+                style={{ borderColor: levelInfo.color }}
+              >
+                {game.icon}
+              </div>
+            </div>
+            <div className="flex items-center justify-center gap-2 mb-3">
+              <span className="badge-fun text-white shadow-xs" style={{ backgroundColor: levelInfo.color }}>
+                Level {game.level}
+              </span>
+              <span className="badge-fun bg-slate-100 text-slate-600">{levelInfo.name}</span>
+            </div>
+            <h1 className="text-3xl font-bold mb-2 font-[var(--font-display)] text-slate-900">{game.name}</h1>
+            <p className="text-slate-600 text-sm leading-relaxed max-w-sm mx-auto font-medium">{game.description}</p>
+          </div>
+        )}
+
+        {/* Essential Setup Checklist */}
+        <div data-guide="what-needed" className="glass-surface-elevated p-5 sm:p-6 mb-6 animate-fadeInUp" style={{ animationDelay: '0.08s' }}>
+          <h3 className="font-[var(--font-display)] font-bold text-xs mb-3.5 text-slate-500 uppercase tracking-wider">
+            Quick Setup Check
           </h3>
-          <div className="grid gap-3">
+          <div className="grid gap-2.5">
             {game.needs.camera && (
-              <div className="flex items-center gap-3 p-4 bg-blue-50 rounded-2xl border-2 border-blue-200">
-                <span className="text-2xl">📷</span>
-                <div><div className="font-bold text-sm text-blue-900">Camera</div><div className="text-xs text-blue-600">For hand or face tracking in this screen</div></div>
+              <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-sky-500/10 border border-sky-200/80">
+                <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center shadow-xs shrink-0">
+                  <Camera className="w-4 h-4 text-sky-600" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-sky-950">Camera Ready</div>
+                  <div className="text-xs text-sky-700 font-medium">Tracks gentle hand or face movement in this window</div>
+                </div>
               </div>
             )}
             {game.needs.microphone && (
-              <div className="flex items-center gap-3 p-4 bg-purple-50 rounded-2xl border-2 border-purple-200">
-                <span className="text-2xl">🎤</span>
-                <div><div className="font-bold text-sm text-purple-900">Microphone</div><div className="text-xs text-purple-600">For voice input</div></div>
+              <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-violet-500/10 border border-violet-200/80">
+                <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center shadow-xs shrink-0">
+                  <Mic className="w-4 h-4 text-violet-600" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-violet-950">Microphone Ready</div>
+                  <div className="text-xs text-violet-700 font-medium">Listens for calm spoken words and phrases</div>
+                </div>
               </div>
             )}
             {game.needs.webgl && (
-              <div className="flex items-center gap-3 p-4 bg-orange-50 rounded-2xl border-2 border-orange-200">
-                <span className="text-2xl">🖥️</span>
-                <div><div className="font-bold text-sm text-orange-900">3D Graphics</div><div className="text-xs text-orange-600">Plays right in your browser</div></div>
+              <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-amber-500/10 border border-amber-200/80">
+                <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center shadow-xs shrink-0">
+                  <Box className="w-4 h-4 text-amber-600" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-amber-950">3D Scene</div>
+                  <div className="text-xs text-amber-700 font-medium">Runs smoothly right inside your browser</div>
+                </div>
               </div>
             )}
             {!game.needs.camera && !game.needs.microphone && !game.needs.webgl && (
-              <div className="flex items-center gap-3 p-4 bg-green-50 rounded-2xl border-2 border-green-200">
-                <span className="text-2xl">✅</span>
-                <div><div className="font-bold text-sm text-green-900">No special hardware</div><div className="text-xs text-green-600">Just your keyboard, touch, and mouse!</div></div>
+              <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-200/80">
+                <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center shadow-xs shrink-0">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-emerald-950">No Extra Hardware Needed</div>
+                  <div className="text-xs text-emerald-700 font-medium">Play with mouse, touchscreen, or keyboard</div>
+                </div>
               </div>
             )}
           </div>
@@ -1227,11 +1403,11 @@ export default function GameLaunch() {
         <button
           data-guide="play-now"
           onClick={handleStartInBrowser}
-          className="btn-3d btn-3d-green w-full py-4 text-lg text-white shadow-xl animate-fadeInUp flex items-center justify-center gap-2 mb-3 cursor-pointer"
-          style={{animationDelay:'0.2s'}}
+          className="glass-btn-3d glass-btn-green w-full py-4 text-lg font-bold rounded-2xl animate-fadeInUp flex items-center justify-center gap-2.5 mb-3 cursor-pointer"
+          style={{ animationDelay: '0.16s' }}
         >
-          <span>▶</span>
-          <span>Play in this Window 🚀</span>
+          <Play className="w-5 h-5 fill-current" />
+          <span>Play Now</span>
         </button>
 
         {/* Optional External Window Launch */}
@@ -1239,35 +1415,36 @@ export default function GameLaunch() {
           <div className="text-center">
             <button
               onClick={handleStartExternal}
-              className="text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors py-2 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl glass-pill hover:bg-white text-xs font-bold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
             >
-              🖥️ Or play in external desktop window
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Open in desktop window instead</span>
             </button>
           </div>
         )}
       </div>
 
-      {role !== 'teacher' && (
-        <SquirrelGuideCompanion
-          studentName={(childName || 'friend').split(' ')[0]}
-          guideTargets={[
-            {
-              id: 'play-now',
-              selector: '[data-guide="play-now"]',
-              label: `Start ${game.name}`,
-              message: `Ready to play? Click the green "Play in this Window" button right above!`,
-              icon: game.icon,
-            },
-            {
-              id: 'what-needed',
-              selector: '[data-guide="what-needed"]',
-              label: 'Checklist',
-              message: `Check what tools help with this activity—or tap with your mouse or touchscreen anytime!`,
-              icon: '📋',
-            },
-          ]}
-        />
-      )}
-    </div>
-  )
-}
+                  {role !== 'teacher' && (
+                    <SquirrelGuideCompanion
+                      studentName={(childName || 'friend').split(' ')[0]}
+                      guideTargets={[
+                        {
+                          id: 'play-now',
+                          selector: '[data-guide="play-now"]',
+                          label: `Start ${game.name}`,
+                          message: `Ready to play? Click the green "Play in this Window" button right above!`,
+                          icon: game.icon,
+                        },
+                        {
+                          id: 'what-needed',
+                          selector: '[data-guide="what-needed"]',
+                          label: 'Checklist',
+                          message: `Check what tools help with this activity—or tap with your mouse or touchscreen anytime!`,
+                          icon: '📋',
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+              )
+            }

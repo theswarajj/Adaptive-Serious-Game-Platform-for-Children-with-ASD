@@ -10,16 +10,24 @@ import numpy as np
 import threading
 import winsound
 from typing import Optional, Dict
-from game_card import show_quit_card, format_time
+from game_card import show_quit_card, format_time, draw_star
 
 def play_pop_sound():
-    threading.Thread(target=winsound.Beep, args=(1200, 150), daemon=True).start()
+    def sound():
+        try:
+            winsound.Beep(1200, 150)
+        except Exception:
+            pass
+    threading.Thread(target=sound, daemon=True).start()
 
 def play_streak_sound():
     def sound():
-        winsound.Beep(600, 150)
-        winsound.Beep(800, 150)
-        winsound.Beep(1200, 300)
+        try:
+            winsound.Beep(600, 150)
+            winsound.Beep(800, 150)
+            winsound.Beep(1200, 300)
+        except Exception:
+            pass
     threading.Thread(target=sound, daemon=True).start()
 
 
@@ -31,7 +39,7 @@ THUMB_TIP = 4
 CAM_WIDTH, CAM_HEIGHT = 1920, 1080
 BALLOON_MIN_RADIUS = 75
 BALLOON_MAX_RADIUS = 100
-PINCH_THRESHOLD_PX = 50        # how close thumb+index must be to count as a pinch
+PINCH_THRESHOLD_PX = 58        # forgiving pinch threshold for kid hands
 POP_DISPLAY_MS = 900           # how long "POP!" shows before next balloon appears
 BALLOON_MARGIN = 100           # keep balloons away from frame edges
 BALLOON_COLORS = [
@@ -134,37 +142,55 @@ def apply_vignette(frame):
     frame[-band:] = (frame[-band:].astype(np.float32) * bot_f).astype(np.uint8)
 
 
-def spawn_balloon(frame_width, frame_height):
+def spawn_balloon(frame_width, frame_height, next_score=1):
     # Use the ACTUAL frame size (not the requested constants) so the balloon
     # can never spawn outside what the webcam actually delivers.
     margin = min(BALLOON_MARGIN, frame_width // 3, frame_height // 3)
-    margin = max(margin, BALLOON_MAX_RADIUS + 10)  # never smaller than a balloon needs
+    margin = max(margin, BALLOON_MAX_RADIUS + 14)
 
+    is_bonus = (next_score > 0 and next_score % 5 == 0)
     x = random.randint(margin, max(margin, frame_width - margin))
-    y = random.randint(margin, max(margin, frame_height - margin))
-    radius = random.randint(BALLOON_MIN_RADIUS, BALLOON_MAX_RADIUS)
-    color = random.choice(BALLOON_COLORS)
-    return {"x": x, "y": y, "radius": radius, "color": color, "spawn_time": time.time()}
+    y = random.randint(margin + 20, max(margin + 20, frame_height - margin))
+    radius = random.randint(BALLOON_MIN_RADIUS + 8, BALLOON_MAX_RADIUS + 6) if is_bonus else random.randint(BALLOON_MIN_RADIUS, BALLOON_MAX_RADIUS)
+    color = (50, 212, 255) if is_bonus else random.choice(BALLOON_COLORS)
+    ang = random.uniform(0, 2 * math.pi)
+    spd = 22.0 if next_score >= 4 else 12.0
+    return {
+        "x": float(x),
+        "y": float(y),
+        "vx": math.cos(ang) * spd,
+        "vy": math.sin(ang) * (spd * 0.72),
+        "radius": radius,
+        "color": color,
+        "is_bonus": is_bonus,
+        "spawn_time": time.time(),
+    }
 
 
 def draw_balloon(frame, balloon, hovered, t):
-    x, y_base, r = balloon["x"], balloon["y"], balloon["radius"]
+    x, y_base, r = int(balloon["x"]), int(balloon["y"]), balloon["radius"]
     color = balloon["color"]
+    is_bonus = balloon.get("is_bonus", False)
 
     # Bobbing animation — gentle float up/down
     bob_offset = int(math.sin(t * 2.5) * 6)
     y = y_base + bob_offset
 
-    # Glow ring when hovered/targeted (pulsing)
+    # Sonar ring + hover highlight
+    pulse_r = r + 10 + int((math.sin(t * 4.5) + 1.0) * 4)
+    cv2.circle(frame, (x, y), pulse_r, (100, 245, 255) if is_bonus else tuple(min(255, c + 40) for c in color), 2, cv2.LINE_AA)
+
     if hovered:
-        glow_r = r + 12 + int(math.sin(t * 6) * 3)
-        # Draw outer glow with reduced opacity effect
-        cv2.circle(frame, (x, y), glow_r + 4, (255, 255, 200), 2)
-        cv2.circle(frame, (x, y), glow_r, (255, 255, 255), 4)
+        glow_r = r + 14 + int(math.sin(t * 7) * 4)
+        cv2.circle(frame, (x, y), glow_r + 4, (130, 255, 170), 2, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), glow_r, (255, 255, 255), 4, cv2.LINE_AA)
 
     # Balloon body
-    cv2.circle(frame, (x, y), r, color, -1)
-    cv2.circle(frame, (x, y), r, (255, 255, 255), 2)
+    cv2.circle(frame, (x, y), r, color, -1, cv2.LINE_AA)
+    cv2.circle(frame, (x, y), r, (255, 255, 255), 3, cv2.LINE_AA)
+
+    if is_bonus:
+        draw_star(frame, x, y, int(r * 0.45), int(r * 0.2), (255, 255, 255), fill=True, rot_angle=t * 0.7)
 
     # 3D shine/highlight — small white ellipse in upper-left area of balloon
     shine_cx = x - r // 3
@@ -312,13 +338,23 @@ class BubbleHuntGame:
 
         apply_vignette(frame)
 
+        # Gentle smooth sky drift so tracking feels alive yet calm
+        if self.popped_at is None and self.balloon:
+            self.balloon["x"] += self.balloon.get("vx", 0.0) * dt
+            self.balloon["y"] += self.balloon.get("vy", 0.0) * dt
+            margin = max(110, self.balloon["radius"] + 24)
+            if self.balloon["x"] < margin or self.balloon["x"] > frame_width - margin:
+                self.balloon["vx"] = -self.balloon.get("vx", 0.0)
+                self.balloon["x"] = max(float(margin), min(float(frame_width - margin), self.balloon["x"]))
+            if self.balloon["y"] < margin + 35 or self.balloon["y"] > frame_height - margin:
+                self.balloon["vy"] = -self.balloon.get("vy", 0.0)
+                self.balloon["y"] = max(float(margin + 35), min(float(frame_height - margin), self.balloon["y"]))
+
         hovered = False
         pinching = False
 
         if self.cap and self.cap.isOpened():
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            # Fast downscale for MediaPipe blazepalm detector (3-4x faster inference)
-            # Landmarks are normalized [0.0, 1.0], so they map accurately to any frame size
             small_w, small_h = 640, 360
             rgb_small = cv2.resize(rgb, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
             rgb_small.flags.writeable = False
@@ -351,10 +387,11 @@ class BubbleHuntGame:
                 self.was_pinching = pinching
 
                 mid = ((index_px[0] + thumb_px[0]) // 2, (index_px[1] + thumb_px[1]) // 2)
-                marker_color = (0, 255, 0) if pinching else (0, 200, 255)
-                marker_r = 10 + int(math.sin(now * 8) * 3) if pinching else 10
-                cv2.circle(frame, mid, marker_r, marker_color, -1)
-                cv2.circle(frame, mid, marker_r, (255, 255, 255), 2)
+                marker_color = (90, 255, 130) if pinching else (70, 225, 255)
+                cv2.line(frame, index_px, thumb_px, marker_color, 3, cv2.LINE_AA)
+                marker_r = 11 + int(math.sin(now * 8) * 3) if pinching else 10
+                cv2.circle(frame, mid, marker_r, marker_color, -1, cv2.LINE_AA)
+                cv2.circle(frame, mid, marker_r, (255, 255, 255), 2, cv2.LINE_AA)
 
                 if self.popped_at is None and self.balloon:
                     bob_offset = int(math.sin(now * 2.5) * 6)
@@ -362,7 +399,11 @@ class BubbleHuntGame:
                     bdx = index_px[0] - self.balloon["x"]
                     bdy = index_px[1] - balloon_y_visual
                     dist_to_balloon = math.hypot(bdx, bdy)
-                    hovered = dist_to_balloon <= self.balloon["radius"]
+                    hovered = dist_to_balloon <= self.balloon["radius"] + 14
+
+                    if hovered and not pinching:
+                        closeness = max(0.0, min(1.0, 1.0 - (pinch_dist - PINCH_THRESHOLD_PX) / 90.0))
+                        cv2.ellipse(frame, mid, (20, 20), -90, 0, int(360 * closeness), (120, 255, 160), 3, cv2.LINE_AA)
 
                     if hovered and pinching:
                         self.pop_balloon()
@@ -371,24 +412,24 @@ class BubbleHuntGame:
 
         if self.popped_at is None:
             if self.balloon is None:
-                self.balloon = spawn_balloon(frame_width, frame_height)
+                self.balloon = spawn_balloon(frame_width, frame_height, self.score + 1)
             draw_balloon(frame, self.balloon, hovered, now)
-            self.status = "Point at the balloon, then pinch or tap to pop!"
+            self.status = "Golden Star Balloon! Pinch or tap!" if self.balloon.get("is_bonus") else "Point at the balloon, then pinch or tap to pop!"
         else:
             elapsed_ms = (now - self.popped_at) * 1000
             if elapsed_ms < POP_DISPLAY_MS:
                 progress = elapsed_ms / POP_DISPLAY_MS
                 scale = 2.5 * (1.0 - progress * 0.6)
                 alpha_val = max(0, 1.0 - progress)
-                color = (0, int(255 * alpha_val), int(255 * alpha_val))
-                text = "POP!"
+                color = (80, int(255 * alpha_val), int(255 * alpha_val))
+                text = "BONUS!" if self.balloon and self.balloon.get("is_bonus") else "POP!"
                 text_size = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 5)[0]
-                tx = self.balloon["x"] - text_size[0] // 2
-                ty = self.balloon["y"] + text_size[1] // 2
-                cv2.putText(frame, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 5)
+                tx = int(self.balloon["x"]) - text_size[0] // 2
+                ty = int(self.balloon["y"]) + text_size[1] // 2
+                cv2.putText(frame, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 5, cv2.LINE_AA)
                 self.status = "Nice!"
             else:
-                self.balloon = spawn_balloon(frame_width, frame_height)
+                self.balloon = spawn_balloon(frame_width, frame_height, self.score + 1)
                 self.popped_at = None
                 self.status = "New balloon!"
 

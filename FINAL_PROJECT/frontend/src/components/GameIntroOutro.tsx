@@ -1,4 +1,6 @@
-import React, { useEffect, useState, useRef } from 'react'
+import React, { useEffect, useState } from 'react'
+import { motion } from 'framer-motion'
+import { ArrowRight, Star, Trophy } from 'lucide-react'
 import { useSensoryStore } from '../store/sensoryStore'
 
 export type IntroOutroType = 'intro' | 'outro'
@@ -17,13 +19,30 @@ interface GameIntroOutroProps {
 // Audio Synthesizers using browser Web Audio API
 // ─────────────────────────────────────────────────────────────────────────────
 
+let sharedIntroAudioCtx: AudioContext | null = null
+
+function getIntroAudioCtx(): AudioContext | null {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return null
+    if (!sharedIntroAudioCtx) {
+      sharedIntroAudioCtx = new AudioCtx()
+    }
+    if (sharedIntroAudioCtx.state === 'suspended') {
+      sharedIntroAudioCtx.resume().catch(() => {})
+    }
+    return sharedIntroAudioCtx
+  } catch {
+    return null
+  }
+}
+
 function playTone(freq: number, type: OscillatorType, duration: number, delay = 0, gainLevel = 0.2) {
   try {
     const { soundEnabled, calmMode } = useSensoryStore.getState()
     if (!soundEnabled) return
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
-    const ctx = new AudioCtx()
+    const ctx = getIntroAudioCtx()
+    if (!ctx) return
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
     const effectiveGain = calmMode ? gainLevel * 0.55 : gainLevel
@@ -47,9 +66,8 @@ function playPopSound() {
   try {
     const { soundEnabled, calmMode } = useSensoryStore.getState()
     if (!soundEnabled) return
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
-    const ctx = new AudioCtx()
+    const ctx = getIntroAudioCtx()
+    if (!ctx) return
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
     osc.type = 'sine'
@@ -334,10 +352,15 @@ export default function GameIntroOutro({
           </div>
         )}
 
-        {/* Floating Animals & Stars (for Look–Point–Share) */}
-        {isLookPointShare && (
+        {/* Floating Animals & Social Symbols (for Level 4 Games) */}
+        {(isLookPointShare || isMyTurnYourTurn || isCopyMyMove) && (
           <div className="absolute inset-0 pointer-events-none overflow-hidden">
-            {['🐶', '🐱', '🐰', '🐷', '👆', '✨', '⭐', '🌟'].map((emoji, i) => (
+            {(isMyTurnYourTurn
+              ? ['🔄', '🚦', '🛑', '🟢', '✋', '✨', '⭐', '🌟']
+              : isCopyMyMove
+              ? ['🤹', '🙌', '👏', '👋', '🕺', '✨', '⭐', '🌟']
+              : ['🐶', '🐱', '🐰', '🐷', '👆', '✨', '⭐', '🌟']
+            ).map((emoji, i) => (
               <div
                 key={i}
                 className="absolute animate-float"
@@ -378,23 +401,73 @@ export default function GameIntroOutro({
           </div>
         )}
 
+        {/* Floating Real-World Simulator Symbols (for Level 5 Games) */}
+        {(isSchoolDay || isCommunityTravel || isShoppingAdventure) && (
+          <div className="absolute inset-0 pointer-events-none overflow-hidden">
+            {(isSchoolDay
+              ? ['🏫', '🎒', '📚', '✏️', '🤝', '🌟', '🔔', '✨']
+              : isCommunityTravel
+              ? ['🚌', '🚏', '🎫', '🗺️', '🚦', '🌟', '💳', '✨']
+              : ['🛒', '🍎', '🥦', '🛍️', '💳', '🧾', '🌟', '✨']
+            ).map((emoji, i) => (
+              <div
+                key={i}
+                className="absolute animate-float"
+                style={{
+                  top: `${12 + (i * 11) % 76}%`,
+                  left: `${10 + (i * 13) % 80}%`,
+                  fontSize: `${28 + (i % 3) * 10}px`,
+                  animationDuration: `${2.2 + (i % 3) * 0.8}s`,
+                  animationDelay: `${i * 0.25}s`,
+                  filter: 'drop-shadow(0 4px 14px rgba(16, 185, 129, 0.45))',
+                }}
+              >
+                {emoji}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Center Intro Card */}
-        <div className="relative bg-white/95 backdrop-blur-xl border-4 border-white/80 rounded-3xl p-6 sm:p-8 max-w-lg w-full text-center shadow-2xl animate-bounceIn z-10">
-          
+        <motion.div
+          initial={{ opacity: 0, scale: 0.94, y: 14 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+          className="relative glass-surface-elevated p-6 sm:p-8 max-w-lg w-full text-center z-10"
+        >
           {/* Badge Icon */}
-          <div className="w-24 h-24 mx-auto mb-4 rounded-3xl bg-gradient-to-br from-amber-100 via-sky-100 to-rose-100 flex items-center justify-center text-5xl shadow-md border-3 border-white animate-float">
+          <div className="w-24 h-24 mx-auto mb-4 rounded-3xl glass-pill bg-gradient-to-br from-amber-100/90 via-sky-100/90 to-rose-100/80 flex items-center justify-center text-5xl shadow-md border-2 border-white animate-float">
             {gameIcon}
           </div>
 
           {/* Level Pill */}
           <span
-            className="inline-block px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider text-white shadow-xs mb-2"
-            style={{ backgroundColor: isLookPointShare ? '#6366F1' : isTalkAndBuild || isDescribeScene || isObjectQuestL3 ? '#F59E0B' : isEmotionMirror || isBodySaysIt || isObjectQuest ? '#8B5CF6' : '#0284C7' }}
+            className="inline-block px-3.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider text-white shadow-xs mb-2.5"
+            style={{
+              backgroundColor:
+                isSchoolDay || isCommunityTravel || isShoppingAdventure
+                  ? '#0D9488'
+                  : isLookPointShare || isMyTurnYourTurn || isCopyMyMove
+                  ? '#6366F1'
+                  : isTalkAndBuild || isDescribeScene || isObjectQuestL3
+                  ? '#F59E0B'
+                  : isEmotionMirror || isBodySaysIt || isObjectQuest
+                  ? '#8B5CF6'
+                  : '#0284C7',
+            }}
           >
-            {isLookPointShare ? 'Level 4 • Joint Attention & Social' : isTalkAndBuild || isDescribeScene || isObjectQuestL3 ? 'Level 3 • Communication' : isEmotionMirror || isBodySaysIt || isObjectQuest ? 'Level 2 • Emotion & Visual' : 'Level 1 • Ready to Play!'}
+            {isSchoolDay || isCommunityTravel || isShoppingAdventure
+              ? 'Level 5 • 3D Real-World Simulator'
+              : isLookPointShare || isMyTurnYourTurn || isCopyMyMove
+              ? 'Level 4 • Joint Attention & Social'
+              : isTalkAndBuild || isDescribeScene || isObjectQuestL3
+              ? 'Level 3 • Communication'
+              : isEmotionMirror || isBodySaysIt || isObjectQuest
+              ? 'Level 2 • Emotion & Visual'
+              : 'Level 1 • Ready to Play!'}
           </span>
 
-          <h2 className="text-3xl font-black font-[var(--font-fun)] text-slate-800 tracking-tight mb-2">
+          <h2 className="text-3xl font-bold font-[var(--font-display)] text-slate-900 tracking-tight mb-2">
             {isBubbleHunt && '🎈 Bubble Hunt!'}
             {isFollowStar && '⭐ Follow the Star!'}
             {isPatternTrail && '✏️ Pattern Trail!'}
@@ -405,9 +478,14 @@ export default function GameIntroOutro({
             {isTalkAndBuild && '🐿️ Talk & Build!'}
             {isDescribeScene && '🎬 Describe the Scene!'}
             {isLookPointShare && '👆 Look–Point–Share!'}
+            {isMyTurnYourTurn && '🔄 My Turn / Your Turn!'}
+            {isCopyMyMove && '🤹 Copy My Move!'}
+            {isSchoolDay && '🏫 School Day Simulator!'}
+            {isCommunityTravel && '🚌 Community Travel Simulator!'}
+            {isShoppingAdventure && '🛒 Shopping Adventure!'}
           </h2>
 
-          <p className="text-sm font-semibold text-slate-600 mb-6 max-w-sm mx-auto">
+          <p className="text-sm font-medium text-slate-600 mb-6 max-w-sm mx-auto leading-relaxed">
             {isBubbleHunt && 'Use your fingers to pinch or tap to pop the colorful balloons!'}
             {isFollowStar && 'Move your head and nose into the glowing Star Face and hold steady!'}
             {isPatternTrail && 'Trace along the glowing runway with your index finger!'}
@@ -418,24 +496,60 @@ export default function GameIntroOutro({
             {isTalkAndBuild && 'Watch the scene, listen to Nutmeg the Squirrel, and speak your answer aloud or tap a candy button!'}
             {isDescribeScene && 'Watch the video scene and describe what you see in your own words, or tap clue cards!'}
             {isLookPointShare && 'Look at the target animal, point directly at it with your index finger, or tap it on screen!'}
+            {isMyTurnYourTurn && 'Wait calmly on the red signal, then raise your hand or press Space on the green turn signal!'}
+            {isCopyMyMove && 'Mirror the social pose or hand gesture on screen and hold steady to score!'}
+            {isSchoolDay && 'Walk around the 3D school campus, greet teachers and classmates politely, and finish your day!'}
+            {isCommunityTravel && 'Check the bus route board, wait in line, pay your fare to the driver, and get off at the right stop!'}
+            {isShoppingAdventure && 'Explore the 3D supermarket aisles, gather your shopping list items, chat with the cashier, and pay!'}
           </p>
 
-          {/* Big Pulsing Countdown Ring */}
-          <div className="relative w-24 h-24 mx-auto mb-6 flex items-center justify-center">
-            <div className="absolute inset-0 rounded-full border-4 border-sky-400 animate-ping opacity-60" />
-            <div className="w-20 h-20 rounded-full bg-gradient-to-br from-sky-400 to-blue-600 text-white flex items-center justify-center text-4xl font-black font-[var(--font-fun)] shadow-lg transform transition-transform duration-300 scale-105">
+          {/* Animated SVG Orbital Countdown Ring */}
+          <div className="relative w-26 h-26 mx-auto mb-5 flex items-center justify-center">
+            <svg width={104} height={104} className="absolute inset-0 -rotate-90 pointer-events-none">
+              <circle
+                cx={52}
+                cy={52}
+                r={44}
+                fill="none"
+                stroke="rgba(28, 176, 246, 0.2)"
+                strokeWidth={5}
+              />
+              <motion.circle
+                cx={52}
+                cy={52}
+                r={44}
+                fill="none"
+                stroke="#1CB0F6"
+                strokeWidth={5}
+                strokeLinecap="round"
+                strokeDasharray={2 * Math.PI * 44}
+                animate={{
+                  strokeDashoffset: 2 * Math.PI * 44 * (countdown / 3),
+                }}
+                transition={{ duration: 0.6, ease: 'easeOut' }}
+              />
+            </svg>
+            <motion.div
+              key={countdown}
+              initial={{ scale: 0.78, opacity: 0.4 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 20 }}
+              className="w-20 h-20 rounded-full bg-gradient-to-br from-[#36C2FF] to-[#168AC4] text-white flex items-center justify-center text-4xl font-bold font-[var(--font-display)] shadow-lg tabular-nums"
+            >
               {countdown > 0 ? countdown : 'GO!'}
-            </div>
+            </motion.div>
           </div>
 
-          {/* Skip Button */}
+          {/* Frosted Skip Pill */}
           <button
+            type="button"
             onClick={onSkip || onComplete}
-            className="text-xs font-black tracking-wider uppercase text-slate-400 hover:text-slate-700 py-1 px-4 rounded-full transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase text-slate-600 hover:text-slate-900 py-2 px-4 rounded-full glass-pill hover:bg-white transition-colors cursor-pointer"
           >
-            Skip Intro →
+            <span>Skip Intro</span>
+            <ArrowRight className="w-3.5 h-3.5" />
           </button>
-        </div>
+        </motion.div>
       </div>
     )
   }
@@ -544,6 +658,32 @@ export default function GameIntroOutro({
         </div>
       )}
 
+      {/* ── Level 5 Outro: Real-World Mastery Celebration ── */}
+      {(isSchoolDay || isCommunityTravel || isShoppingAdventure) && (
+        <div className="absolute inset-0 pointer-events-none overflow-hidden">
+          {(isSchoolDay
+            ? ['🏫', '🎒', '🏆', '📚', '🌟', '🤝']
+            : isCommunityTravel
+            ? ['🚌', '🚏', '🏆', '🎫', '🌟', '🗺️']
+            : ['🛒', '🛍️', '🏆', '🧾', '🌟', '🍎']
+          ).map((emoji, i) => (
+            <div
+              key={i}
+              className="absolute animate-float"
+              style={{
+                top: `${10 + (i * 15) % 80}%`,
+                left: `${8 + (i * 17) % 84}%`,
+                fontSize: `${24 + (i % 3) * 10}px`,
+                animationDelay: `${i * 0.22}s`,
+                filter: 'drop-shadow(0 0 14px rgba(251, 191, 36, 0.7))',
+              }}
+            >
+              {emoji}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Floating celebratory confetti */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
         <span className="absolute top-10 left-12 text-4xl animate-bounce">🎉</span>
@@ -553,15 +693,19 @@ export default function GameIntroOutro({
       </div>
 
       {/* Center Outro Celebration Card */}
-      <div className="relative bg-white/95 backdrop-blur-2xl border-4 border-amber-300/80 rounded-3xl p-6 sm:p-9 max-w-lg w-full text-center shadow-[0_25px_60px_-15px_rgba(0,0,0,0.35)] animate-bounceIn z-10">
-        
+      <motion.div
+        initial={{ opacity: 0, scale: 0.92, y: 16 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+        className="relative glass-surface-elevated border-2 border-amber-300/75 p-6 sm:p-9 max-w-lg w-full text-center z-10"
+      >
         {/* Celebration Trophy Icon */}
-        <div className="w-24 h-24 mx-auto mb-4 rounded-3xl bg-gradient-to-br from-amber-300 to-yellow-500 flex items-center justify-center text-5xl shadow-xl border-4 border-white animate-wiggle">
-          🏆
+        <div className="w-22 h-22 mx-auto mb-4 rounded-3xl bg-gradient-to-br from-amber-300 to-amber-500 text-white flex items-center justify-center shadow-lg border-4 border-white animate-float">
+          <Trophy className="w-11 h-11" />
         </div>
 
         {/* Outro Title */}
-        <h2 className="text-3xl sm:text-4xl font-black font-[var(--font-fun)] text-slate-800 tracking-tight mb-2">
+        <h2 className="text-3xl sm:text-4xl font-bold font-[var(--font-display)] text-slate-900 tracking-tight mb-2">
           {isBubbleHunt && '🎉 Balloon Pop Victory! 🎈'}
           {isFollowStar && '🌟 Star Catcher Champion! ⭐'}
           {isPatternTrail && '✨ Master Path Tracer! ✏️'}
@@ -580,11 +724,11 @@ export default function GameIntroOutro({
         </h2>
 
         {/* Personalized Praise */}
-        <p className="text-base font-bold text-amber-600 mb-2 font-[var(--font-fun)]">
+        <p className="text-base font-bold text-[#FF9600] mb-2 font-[var(--font-display)]">
           Sensational Job, {childName}!
         </p>
 
-        <p className="text-sm font-semibold text-slate-600 mb-6 max-w-xs mx-auto">
+        <p className="text-sm font-medium text-slate-600 mb-6 max-w-xs mx-auto leading-relaxed">
           {isBubbleHunt && (popCount > 0 ? `You tapped and popped ${popCount} celebration balloons!` : 'You popped all the bubbles with incredible reflexes!')}
           {isFollowStar && 'Super steady head control and stellar tracking precision!'}
           {isPatternTrail && 'Silky-smooth ribbon tracing with razor-sharp accuracy!'}
@@ -603,23 +747,24 @@ export default function GameIntroOutro({
         </p>
 
         {/* Progress Bar auto-filling to Evaluation Card */}
-        <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden mb-6 shadow-inner">
+        <div className="w-full bg-slate-200/80 h-2.5 rounded-full overflow-hidden mb-6 p-0.5">
           <div
-            className="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-emerald-400 transition-all duration-75"
+            className="h-full rounded-full bg-gradient-to-r from-[#1CB0F6] via-[#FF9600] to-[#58CC02] transition-all duration-75"
             style={{ width: `${progress}%` }}
           />
         </div>
 
-        {/* Big Action Button */}
+        {/* Big Glass Action Button */}
         <button
+          type="button"
           onClick={onComplete}
-          className="w-full py-4 px-6 rounded-2xl font-black font-[var(--font-fun)] text-lg text-white shadow-xl transition-all transform hover:scale-[1.03] active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-sky-500 to-emerald-500 hover:from-sky-600 hover:to-emerald-600"
+          className="glass-btn-3d glass-btn-green w-full py-4 px-6 rounded-2xl text-lg flex items-center justify-center gap-2.5 cursor-pointer"
         >
-          <span>⭐</span>
-          <span>See My Score & Awards!</span>
-          <span>→</span>
+          <Star className="w-5 h-5 fill-current" />
+          <span>See My Score &amp; Awards</span>
+          <ArrowRight className="w-5 h-5" />
         </button>
-      </div>
+      </motion.div>
 
       {/* Global CSS for floating upward balloons */}
       <style>{`
