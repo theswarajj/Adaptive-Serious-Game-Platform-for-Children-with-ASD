@@ -22,7 +22,12 @@ import {
   Printer,
   Pencil,
 } from 'lucide-react'
-import { getAccountProfileKey, useAuthStore } from '../store/authStore'
+import {
+  DEFAULT_SCHOOL_NAME,
+  DEFAULT_TEACHER_NAME,
+  getAccountProfileKey,
+  useAuthStore,
+} from '../store/authStore'
 import { useSensoryStore } from '../store/sensoryStore'
 import {
   apiParentChildren,
@@ -86,7 +91,17 @@ const DEFAULT_CHILDREN = [
 type ParentTab = 'progress' | 'observation' | 'feedback' | 'messages' | 'profile' | 'report'
 
 export default function ParentDashboard() {
-  const { name, logout, userId, username, profiles } = useAuthStore()
+  const {
+    name,
+    logout,
+    userId,
+    username,
+    profiles,
+    schoolName: globalSchoolName,
+    teacherName: globalTeacherName,
+    updateAccountProfile,
+    updateInstitutionInfo,
+  } = useAuthStore()
   const calmMode = useSensoryStore((s) => s.calmMode)
   const navigate = useNavigate()
 
@@ -116,7 +131,14 @@ export default function ParentDashboard() {
   const [completingRecId, setCompletingRecId] = useState<string | null>(null)
 
   const [parentProfile, setParentProfile] = useState<any>(null)
-  const [profileForm, setProfileForm] = useState({ display_name: '', email: '', phone: '', relationship: '' })
+  const [profileForm, setProfileForm] = useState({
+    display_name: '',
+    email: '',
+    phone: '',
+    relationship: '',
+    school_name: '',
+    teacher_name: '',
+  })
   const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null)
 
   const [parentNewPassword, setParentNewPassword] = useState('')
@@ -278,11 +300,21 @@ export default function ParentDashboard() {
 
       if (profData?.parent) {
         setParentProfile(profData.parent)
+        const linkedChild = profData.children?.[0] || kidsList?.[0]
         setProfileForm({
           display_name: profData.parent.display_name || '',
           email: profData.parent.email || 'elena.miller@example.com',
           phone: profData.parent.phone || '+1 (555) 234-5678',
-          relationship: profData.children?.[0]?.relationship || 'Mother / Guardian',
+          relationship: linkedChild?.relationship || 'Mother / Guardian',
+          school_name:
+            linkedChild?.school_name ||
+            profData.parent.school_name ||
+            globalSchoolName ||
+            'SkillSpark Inclusive Learning Academy',
+          teacher_name:
+            linkedChild?.teacher_name ||
+            globalTeacherName ||
+            'Ms. Sarah Wilson (Lead Special Educator)',
         })
       }
     } finally {
@@ -343,14 +375,44 @@ export default function ParentDashboard() {
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault()
+    const cleanSchool = profileForm.school_name.trim() || globalSchoolName || 'SkillSpark Inclusive Learning Academy'
+    const cleanTeacher = profileForm.teacher_name.trim() || globalTeacherName || 'Ms. Sarah Wilson (Lead Special Educator)'
+    const cleanName = profileForm.display_name.trim()
+    const activeParentKey = getAccountProfileKey('parent', userId, undefined, username)
+    const activeChildId = (selectedChild || children[0])?.student_id || (selectedChild || children[0])?.id || 'STU-1001'
+    const activeChildKey = getAccountProfileKey('kid', undefined, activeChildId)
+
+    updateAccountProfile(activeParentKey, {
+      ...(cleanName ? { displayName: cleanName } : {}),
+      email: profileForm.email.trim(),
+      phone: profileForm.phone.trim(),
+      relationship: profileForm.relationship.trim(),
+      schoolName: cleanSchool,
+      teacherName: cleanTeacher,
+    })
+    updateAccountProfile(activeChildKey, {
+      schoolName: cleanSchool,
+      teacherName: cleanTeacher,
+    })
+    updateInstitutionInfo({ schoolName: cleanSchool, teacherName: cleanTeacher })
+
     try {
-      await apiUpdateParentProfile(profileForm)
-      setProfileSavedMsg('Contact details saved.')
-      setParentProfile((prev: any) => ({ ...prev, ...profileForm }))
-      window.setTimeout(() => setProfileSavedMsg(null), 3500)
+      await apiUpdateParentProfile({
+        ...profileForm,
+        school_name: cleanSchool,
+        teacher_name: cleanTeacher,
+      })
+      setParentProfile((prev: any) => ({ ...prev, ...profileForm, school_name: cleanSchool }))
+      setSelectedChild((prev: any) =>
+        prev ? { ...prev, school_name: cleanSchool, teacher_name: cleanTeacher } : prev
+      )
     } catch {
-      // ignore
+      // Offline mode safely persists via authStore
     }
+
+    playSuccessChime()
+    setProfileSavedMsg('Contact, school & teacher details saved.')
+    window.setTimeout(() => setProfileSavedMsg(null), 3500)
   }
 
   const handleSubmitObservation = async (e: React.FormEvent) => {
@@ -428,10 +490,29 @@ export default function ParentDashboard() {
   const childDisplayName = childCustom.displayName || child?.full_name || 'Alex Miller'
   const childAvatar = childCustom.avatar || child?.avatar || 'preset:boy'
 
+  const teacherProfileOverride =
+    profiles['teacher:teacher-user'] ||
+    profiles['teacher:usr-teacher-01'] ||
+    profiles['teacher:teacher'] ||
+    {}
+  const customGlobalSchool =
+    globalSchoolName && globalSchoolName !== DEFAULT_SCHOOL_NAME ? globalSchoolName : ''
+  const customGlobalTeacher =
+    globalTeacherName && globalTeacherName !== DEFAULT_TEACHER_NAME ? globalTeacherName : ''
+  const schoolNameDisplay =
+    childCustom.schoolName ||
+    parentCustom.schoolName ||
+    teacherProfileOverride.schoolName ||
+    customGlobalSchool ||
+    child?.school_name ||
+    DEFAULT_SCHOOL_NAME
   const teacherCustomName =
-    profiles[getAccountProfileKey('teacher', 'usr-teacher-01', undefined, 'teacher')]?.displayName ||
+    childCustom.teacherName ||
+    parentCustom.teacherName ||
+    teacherProfileOverride.displayName ||
+    customGlobalTeacher ||
     child?.teacher_name ||
-    'Ms. Sarah Wilson (Lead Special Educator)'
+    DEFAULT_TEACHER_NAME
 
   const switchParentTab = (tab: ParentTab) => {
     playFilterSelectSound()
@@ -737,9 +818,9 @@ export default function ParentDashboard() {
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 font-medium mt-0.5">
-                      {childCustom.className || child.class_name || 'Sunflower Room'}
+                      {schoolNameDisplay} • {childCustom.className || child.class_name || 'Sunflower Room'} • Teacher: <strong className="text-slate-700">{teacherCustomName}</strong>
                       {child.latest_teacher_note
-                        ? ` • Teacher: "${child.latest_teacher_note.notes || child.latest_teacher_note}"`
+                        ? ` • Note: "${child.latest_teacher_note.notes || child.latest_teacher_note}"`
                         : ''}
                     </p>
                   </div>
@@ -985,12 +1066,15 @@ export default function ParentDashboard() {
                         full_name: childDisplayName,
                         class_name: childCustom.className || child.class_name,
                         learning_objectives: childCustom.learningGoals || child.learning_objectives,
+                        school_name: schoolNameDisplay,
+                        teacher_name: teacherCustomName,
                       }}
                       assignments={child.assignments}
                       behavioralInsights={behavioralInsights}
                       attentionStatus={attentionStatus}
                       portalSource="Parent Portal"
                       downloadedBy={parentDisplayName}
+                      schoolName={schoolNameDisplay}
                       educatorName={teacherCustomName}
                       guardianName={parentDisplayName}
                       studentAvatar={childAvatar}
@@ -1164,7 +1248,7 @@ export default function ParentDashboard() {
                         <h2 className="font-[var(--font-display)] font-bold text-lg text-slate-900">
                           Teacher Chat
                         </h2>
-                        <p className="text-xs text-slate-500">Ms. Sarah Wilson • Lead Special Educator</p>
+                        <p className="text-xs text-slate-500">{teacherCustomName} • {schoolNameDisplay}</p>
                       </div>
                       <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-800">
                         Connected
@@ -1198,7 +1282,7 @@ export default function ParentDashboard() {
                         type="text"
                         value={newMessageText}
                         onChange={(e) => setNewMessageText(e.target.value)}
-                        placeholder="Send an update to Ms. Wilson..."
+                        placeholder={`Send an update to ${teacherCustomName}...`}
                         className="flex-1 px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white text-xs font-medium focus:outline-none focus:border-[#FF9600]"
                       />
                       <GlassButton3D type="submit" variant="amber" className="px-5 py-2.5 text-xs">
@@ -1232,11 +1316,21 @@ export default function ParentDashboard() {
                           className="px-3 py-1.5 text-xs"
                         >
                           <Pencil className="w-3.5 h-3.5" />
-                          <span>Edit DP &amp; Name</span>
+                          <span>Edit DP &amp; School</span>
                         </GlassButton3D>
                       </div>
 
                       <div className="space-y-2 text-xs">
+                        <div className="p-3 rounded-2xl bg-slate-50/80 grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="font-bold text-slate-500 block mb-0.5">School</span>
+                            <p className="text-slate-800 font-semibold">{schoolNameDisplay}</p>
+                          </div>
+                          <div>
+                            <span className="font-bold text-slate-500 block mb-0.5">Teacher</span>
+                            <p className="text-slate-800 font-semibold">{teacherCustomName}</p>
+                          </div>
+                        </div>
                         <div className="p-3 rounded-2xl bg-slate-50/80">
                           <span className="font-bold text-slate-500 block mb-0.5">Learning Goals</span>
                           <p className="text-slate-700">{child?.learning_objectives || 'Joint attention, turn-taking, and expressive speech.'}</p>
@@ -1333,8 +1427,24 @@ export default function ParentDashboard() {
                             className="px-3 py-2 rounded-xl border border-slate-200 bg-white/90 font-mono"
                           />
                         </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <input
+                            type="text"
+                            value={profileForm.school_name}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, school_name: e.target.value }))}
+                            placeholder="Child's School Name"
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white/90 font-semibold"
+                          />
+                          <input
+                            type="text"
+                            value={profileForm.teacher_name}
+                            onChange={(e) => setProfileForm((p) => ({ ...p, teacher_name: e.target.value }))}
+                            placeholder="Class Teacher Name"
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white/90 font-semibold"
+                          />
+                        </div>
                         <GlassButton3D type="submit" variant="frosted" className="w-full py-2.5 text-xs">
-                          Save Contact Details
+                          Save Contact, School &amp; Teacher Details
                         </GlassButton3D>
                       </form>
 
@@ -1380,6 +1490,8 @@ export default function ParentDashboard() {
                         ...child,
                         ...reportData.student,
                         full_name: childDisplayName,
+                        school_name: schoolNameDisplay,
+                        teacher_name: teacherCustomName,
                         radar_profile: reportData.radar_profile,
                         session_history: reportData.session_history || child.session_history,
                       }}
@@ -1388,6 +1500,7 @@ export default function ParentDashboard() {
                       attentionStatus={attentionStatus}
                       portalSource="Parent Portal"
                       downloadedBy={parentDisplayName}
+                      schoolName={schoolNameDisplay}
                       educatorName={teacherCustomName}
                       guardianName={parentDisplayName}
                       studentAvatar={childAvatar}
@@ -1398,12 +1511,14 @@ export default function ParentDashboard() {
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5">
                       <div>
                         <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-                          Individual Progress Summary
+                          {schoolNameDisplay} • Individual Progress Summary
                         </span>
                         <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900 mt-1">
                           {reportData.title}
                         </h2>
-                        <p className="text-xs text-slate-400">Generated {reportData.generated_at}</p>
+                        <p className="text-xs text-slate-400">
+                          Generated {reportData.generated_at} • Class Teacher: <strong className="text-slate-600">{teacherCustomName}</strong>
+                        </p>
                       </div>
                       <GlassButton3D variant="blue" onClick={() => window.print()} className="px-4 py-2 text-xs no-print">
                         <Printer className="w-3.5 h-3.5" />
@@ -1411,10 +1526,18 @@ export default function ParentDashboard() {
                       </GlassButton3D>
                     </div>
 
-                    <div className="p-4 rounded-2xl bg-slate-50 grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
+                    <div className="p-4 rounded-2xl bg-slate-50 grid grid-cols-2 md:grid-cols-3 gap-4 text-xs">
                       <div>
                         <span className="font-bold text-slate-400 block">NAME</span>
-                        <span className="font-bold text-slate-800">{reportData.student?.name}</span>
+                        <span className="font-bold text-slate-800">{childDisplayName}</span>
+                      </div>
+                      <div>
+                        <span className="font-bold text-slate-400 block">SCHOOL / INSTITUTION</span>
+                        <span className="font-bold text-slate-800">{schoolNameDisplay}</span>
+                      </div>
+                      <div>
+                        <span className="font-bold text-slate-400 block">TEACHER</span>
+                        <span className="font-bold text-slate-800">{teacherCustomName}</span>
                       </div>
                       <div>
                         <span className="font-bold text-slate-400 block">ID</span>
@@ -1467,6 +1590,8 @@ export default function ParentDashboard() {
           email: parentCustom.email || profileForm.email || parentProfile?.email || 'elena.miller@example.com',
           phone: parentCustom.phone || profileForm.phone || parentProfile?.phone || '+1 (555) 234-5678',
           relationship: parentCustom.relationship || profileForm.relationship || 'Mother / Guardian',
+          schoolName: schoolNameDisplay,
+          teacherName: teacherCustomName,
         }}
         onSaved={(saved) => {
           setProfileForm((p) => ({
@@ -1475,8 +1600,21 @@ export default function ParentDashboard() {
             email: saved.email || p.email,
             phone: saved.phone || p.phone,
             relationship: saved.relationship || p.relationship,
+            school_name: saved.schoolName || p.school_name,
+            teacher_name: saved.teacherName || p.teacher_name,
           }))
-          setParentProfile((prev: any) => (prev ? { ...prev, display_name: saved.displayName, avatar: saved.avatar } : prev))
+          setParentProfile((prev: any) =>
+            prev ? { ...prev, display_name: saved.displayName, avatar: saved.avatar, school_name: saved.schoolName } : prev
+          )
+          if (saved.schoolName || saved.teacherName) {
+            updateAccountProfile(childAccKey, {
+              schoolName: saved.schoolName,
+              teacherName: saved.teacherName,
+            })
+            setSelectedChild((prev: any) =>
+              prev ? { ...prev, school_name: saved.schoolName || prev.school_name, teacher_name: saved.teacherName || prev.teacher_name } : prev
+            )
+          }
         }}
       />
 
@@ -1489,20 +1627,43 @@ export default function ParentDashboard() {
           displayName: childDisplayName,
           avatar: childAvatar,
           className: childCustom.className || child?.class_name || 'Sunflower Room',
+          schoolName: schoolNameDisplay,
+          teacherName: teacherCustomName,
           age: childCustom.age ?? child?.age ?? 7,
           learningGoals: childCustom.learningGoals || child?.learning_objectives,
           studentId: child?.student_id || child?.id || 'STU-1001',
         }}
         onSaved={(saved) => {
+          setProfileForm((p) => ({
+            ...p,
+            school_name: saved.schoolName || p.school_name,
+            teacher_name: saved.teacherName || p.teacher_name,
+          }))
           setChildren((prev) =>
             prev.map((c) =>
               c.id === (child?.id || c.id)
-                ? { ...c, full_name: saved.displayName, avatar: saved.avatar, age: saved.age }
+                ? {
+                    ...c,
+                    full_name: saved.displayName,
+                    avatar: saved.avatar,
+                    age: saved.age,
+                    school_name: saved.schoolName || c.school_name,
+                    teacher_name: saved.teacherName || c.teacher_name,
+                  }
                 : c
             )
           )
           setSelectedChild((prev: any) =>
-            prev ? { ...prev, full_name: saved.displayName, avatar: saved.avatar, age: saved.age } : prev
+            prev
+              ? {
+                  ...prev,
+                  full_name: saved.displayName,
+                  avatar: saved.avatar,
+                  age: saved.age,
+                  school_name: saved.schoolName || prev.school_name,
+                  teacher_name: saved.teacherName || prev.teacher_name,
+                }
+              : prev
           )
         }}
       />

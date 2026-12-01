@@ -81,6 +81,7 @@ export interface BandEvaluationSummary {
   effectiveTierLabel: string
   educatorRemarks: string
   certifiedBy: string
+  schoolName: string
   certifiedAt: string
   rubricSummary: string
   hardGatesTriggered: string[]
@@ -90,6 +91,7 @@ export interface BandEvaluationSummary {
 export interface StudentAISynthesisReport {
   appName: string
   appSubtitle: string
+  schoolName: string
   reportId: string
   portalSource: DownloadPortalSource
   downloadedBy: string
@@ -567,6 +569,7 @@ export function buildStudentAISynthesis(params: {
   attentionStatus?: string
   portalSource: DownloadPortalSource
   downloadedBy: string
+  schoolName?: string
   educatorName?: string
   guardianName?: string
   studentAvatarOverride?: string
@@ -574,6 +577,7 @@ export function buildStudentAISynthesis(params: {
     teacherFinalBand?: number | null
     educatorRemarks?: string
     verifiedByTeacher?: string
+    schoolName?: string
     certifiedAt?: string
   } | null
   now?: Date
@@ -585,8 +589,17 @@ export function buildStudentAISynthesis(params: {
   const studentAvatar = params.studentAvatarOverride || stu.avatar || 'preset:boy'
   const age = Number(stu.age || 7)
   const className = stu.class_name || stu.class || 'Sunflower Room'
-  const educatorName =
-    params.educatorName || stu.teacher_name || 'Ms. Sarah Wilson (Lead Special Educator)'
+  const schoolName = (
+    params.schoolName ||
+    params.bandOverride?.schoolName ||
+    stu.school_name ||
+    'SkillSpark Inclusive Learning Academy'
+  ).trim()
+  const educatorName = (
+    params.educatorName ||
+    stu.teacher_name ||
+    'Ms. Sarah Wilson (Lead Special Educator)'
+  ).trim()
   const guardianName =
     params.guardianName || stu.parent_name || stu.guardian_name || 'Elena Miller'
 
@@ -830,6 +843,11 @@ export function buildStudentAISynthesis(params: {
     params.bandOverride?.verifiedByTeacher ||
     backendCert?.verified_by_teacher ||
     educatorName
+  const effectiveSchoolName =
+    params.schoolName ||
+    params.bandOverride?.schoolName ||
+    backendCert?.school_name ||
+    schoolName
   const certifiedAt =
     params.bandOverride?.certifiedAt ||
     backendCert?.certified_at ||
@@ -846,6 +864,7 @@ export function buildStudentAISynthesis(params: {
   return {
     appName: 'SkillSpark',
     appSubtitle: 'Adaptive ASD Learning & Developmental Support Platform',
+    schoolName: effectiveSchoolName,
     reportId: `SS-RPT-${cleanId}-${stampDate}`,
     portalSource: params.portalSource,
     downloadedBy: params.downloadedBy,
@@ -857,7 +876,7 @@ export function buildStudentAISynthesis(params: {
       age,
       className,
       guardianName,
-      educatorName,
+      educatorName: certifiedBy,
       learningObjectives:
         stu.learning_objectives ||
         'Strengthen expressive speech phrases, visual attention stability, and confident social turn-taking.',
@@ -885,6 +904,7 @@ export function buildStudentAISynthesis(params: {
       effectiveTierLabel,
       educatorRemarks,
       certifiedBy,
+      schoolName: effectiveSchoolName,
       certifiedAt,
       rubricSummary: strictEval.rubricSummary,
       hardGatesTriggered: strictEval.hardGatesTriggered,

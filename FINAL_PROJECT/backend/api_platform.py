@@ -50,6 +50,22 @@ def get_current_user_optional(authorization: Optional[str] = Header(None)) -> Op
     return None
 
 
+def _ensure_editable_metadata_columns(cur):
+    """Idempotently ensure school_name / custom_teacher_name / bio columns exist on older DBs."""
+    for sql in (
+        "ALTER TABLE users ADD COLUMN school_name TEXT",
+        "ALTER TABLE users ADD COLUMN bio TEXT",
+        "ALTER TABLE classes ADD COLUMN school_name TEXT",
+        "ALTER TABLE students ADD COLUMN school_name TEXT",
+        "ALTER TABLE students ADD COLUMN custom_teacher_name TEXT",
+        "ALTER TABLE student_band_certificates ADD COLUMN school_name TEXT",
+    ):
+        try:
+            cur.execute(sql)
+        except Exception:
+            pass
+
+
 # ─── Models ───────────────────────────────────────────────────────────
 
 class LoginRequest(BaseModel):
@@ -90,6 +106,8 @@ class UpdateStudentRequest(BaseModel):
     dob: Optional[str] = None
     age: Optional[int] = None
     class_id: Optional[str] = None
+    school_name: Optional[str] = None
+    teacher_name: Optional[str] = None
     learning_objectives: Optional[str] = None
     interests: Optional[str] = None
     preferred_activities: Optional[str] = None
@@ -587,24 +605,30 @@ def api_update_parent_by_teacher(parent_id: str, req: UpdateParentRequest):
 
 @router.get("/teacher/students")
 def api_teacher_students():
-    """List all students with their class, assigned games count, and radar profile."""
+    """List all students with their class, school, teacher, assigned games count, and radar profile."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
 
     cur.execute("""
         SELECT s.*, u.username as username, c.name as class_name,
+               COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(t.school_name, ''), 'SkillSpark Inclusive Learning Academy') as resolved_school_name,
+               COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(t.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as resolved_teacher_name,
                p.attention_focus, p.motor_skills, p.communication_language,
                p.emotion_recognition, p.social_interaction, p.daily_living,
                p.confidence_score
         FROM students s
         LEFT JOIN users u ON s.user_id = u.id
         LEFT JOIN classes c ON s.class_id = c.id
+        LEFT JOIN users t ON c.teacher_id = t.id
         LEFT JOIN student_behavioral_profiles p ON s.id = p.student_id
         ORDER BY s.full_name ASC
     """)
     students = []
     for row in cur.fetchall():
         stu = dict(row)
+        stu["school_name"] = stu.pop("resolved_school_name", stu.get("school_name"))
+        stu["teacher_name"] = stu.pop("resolved_teacher_name", stu.get("teacher_name"))
         # Count sessions played
         cur.execute("SELECT count(*) FROM game_sessions WHERE child_id IN (?, 'demo-child')", (stu["id"],))
         stu["sessions_count"] = cur.fetchone()[0]
@@ -701,12 +725,16 @@ def api_get_student_detail(student_id: str):
     """Retrieve complete 360-degree profile for a single student."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
 
     cur.execute("""
-        SELECT s.*, u.username as username, c.name as class_name
+        SELECT s.*, u.username as username, c.name as class_name,
+               COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(t.school_name, ''), 'SkillSpark Inclusive Learning Academy') as resolved_school_name,
+               COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(t.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as resolved_teacher_name
         FROM students s
         LEFT JOIN users u ON s.user_id = u.id
         LEFT JOIN classes c ON s.class_id = c.id
+        LEFT JOIN users t ON c.teacher_id = t.id
         WHERE s.id = ?
     """, (student_id,))
     stu_row = cur.fetchone()
@@ -716,6 +744,8 @@ def api_get_student_detail(student_id: str):
         raise HTTPException(status_code=404, detail="Student not found")
 
     student = dict(stu_row)
+    student["school_name"] = student.pop("resolved_school_name", student.get("school_name"))
+    student["teacher_name"] = student.pop("resolved_teacher_name", student.get("teacher_name"))
 
     # Linked parents
     cur.execute("""
@@ -814,9 +844,10 @@ def api_get_student_detail(student_id: str):
 
 @router.put("/teacher/students/{student_id}")
 def api_update_student(student_id: str, req: UpdateStudentRequest):
-    """Update student information, goals, or status."""
+    """Update student information, school, teacher, goals, or status."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
 
     # Look up user_id
     cur.execute("SELECT user_id, full_name FROM students WHERE id = ?", (student_id,))
@@ -840,14 +871,18 @@ def api_update_student(student_id: str, req: UpdateStudentRequest):
         cur.execute("UPDATE users SET display_name = ?, updated_at = datetime('now') WHERE id = ?", (req.full_name.strip(), user_id))
 
     # Update students table
-    student_fields = ["full_name", "dob", "age", "class_id", "learning_objectives", "interests", "preferred_activities", "support_requirements", "avatar", "status"]
+    student_fields = ["full_name", "dob", "age", "class_id", "school_name", "learning_objectives", "interests", "preferred_activities", "support_requirements", "avatar", "status"]
     updates = []
     params = []
     req_dict = req.dict(exclude_unset=True)
     for field in student_fields:
         if field in req_dict and req_dict[field] is not None:
             updates.append(f"{field} = ?")
-            params.append(req_dict[field])
+            params.append(req_dict[field].strip() if isinstance(req_dict[field], str) else req_dict[field])
+
+    if "teacher_name" in req_dict and req_dict["teacher_name"] is not None:
+        updates.append("custom_teacher_name = ?")
+        params.append(req_dict["teacher_name"].strip())
 
     if updates:
         params.append(datetime.utcnow().isoformat())
@@ -926,12 +961,17 @@ class UpdateParentProfileRequest(BaseModel):
     relationship: Optional[str] = None
     avatar: Optional[str] = None
     password: Optional[str] = None
+    school_name: Optional[str] = None
+    teacher_name: Optional[str] = None
 
 
 class UpdateStudentSelfProfileRequest(BaseModel):
     full_name: Optional[str] = None
     avatar: Optional[str] = None
     age: Optional[int] = None
+    class_name: Optional[str] = None
+    school_name: Optional[str] = None
+    teacher_name: Optional[str] = None
     learning_objectives: Optional[str] = None
     support_requirements: Optional[str] = None
 
@@ -941,43 +981,70 @@ class UpdateTeacherProfileRequest(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     avatar: Optional[str] = None
+    school_name: Optional[str] = None
+    class_name: Optional[str] = None
+    bio: Optional[str] = None
 
 
 @router.get("/teacher/profile")
 def api_get_teacher_profile(authorization: Optional[str] = Header(None)):
-    """Retrieve editable educator profile and DP metadata."""
+    """Retrieve editable educator profile, school/institution name, and DP metadata."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
     user = get_current_user_optional(authorization)
-    t_id = user["sub"] if user and user.get("role") == "teacher" else None
+    t_id = user["sub"] if user and user.get("role") in ("teacher", "therapist") else None
     if t_id:
-        cur.execute("SELECT id, username, display_name, email, phone, avatar, role FROM users WHERE id = ?", (t_id,))
+        cur.execute("SELECT id, username, display_name, email, phone, avatar, school_name, bio, role FROM users WHERE id = ?", (t_id,))
     else:
-        cur.execute("SELECT id, username, display_name, email, phone, avatar, role FROM users WHERE role = 'teacher' LIMIT 1")
+        cur.execute("""
+            SELECT id, username, display_name, email, phone, avatar, school_name, bio, role
+            FROM users
+            WHERE role IN ('teacher', 'therapist') OR username = 'teacher'
+            ORDER BY CASE WHEN role = 'teacher' THEN 0 ELSE 1 END
+            LIMIT 1
+        """)
     row = cur.fetchone()
+
+    data = dict(row) if row else {
+        "id": "usr-teacher-01",
+        "username": "teacher",
+        "display_name": "Ms. Sarah Wilson",
+        "email": "sarah.wilson@skillspark.edu",
+        "phone": "+1 (555) 390-1122",
+        "avatar": "preset:educator",
+        "school_name": "SkillSpark Inclusive Learning Academy",
+        "bio": "Special Educator & ASD Learning Specialist",
+        "role": "teacher",
+    }
+    if not data.get("school_name"):
+        data["school_name"] = "SkillSpark Inclusive Learning Academy"
+
+    cur.execute("SELECT name FROM classes WHERE teacher_id = ? LIMIT 1", (data.get("id", "usr-teacher-01"),))
+    cls_row = cur.fetchone()
+    if not cls_row:
+        cur.execute("SELECT name FROM classes LIMIT 1")
+        cls_row = cur.fetchone()
+    data["class_name"] = cls_row["name"] if cls_row else "Sunflower Room"
     conn.close()
-    if not row:
-        return {
-            "id": "usr-teacher-01",
-            "username": "teacher",
-            "display_name": "Ms. Sarah Wilson",
-            "email": "sarah.wilson@skillspark.edu",
-            "phone": "+1 (555) 390-1122",
-            "avatar": "preset:educator",
-            "role": "teacher",
-        }
-    return dict(row)
+    return data
 
 
 @router.put("/teacher/profile")
 def api_update_teacher_profile(req: UpdateTeacherProfileRequest, authorization: Optional[str] = Header(None)):
-    """Update educator display name, contact details, or DP."""
+    """Update educator display name, school name, classroom, contact details, or DP."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
     user = get_current_user_optional(authorization)
-    t_id = user["sub"] if user and user.get("role") == "teacher" else None
+    t_id = user["sub"] if user and user.get("role") in ("teacher", "therapist") else None
     if not t_id:
-        cur.execute("SELECT id FROM users WHERE role = 'teacher' LIMIT 1")
+        cur.execute("""
+            SELECT id FROM users
+            WHERE role IN ('teacher', 'therapist') OR username = 'teacher'
+            ORDER BY CASE WHEN role = 'teacher' THEN 0 ELSE 1 END
+            LIMIT 1
+        """)
         row = cur.fetchone()
         t_id = row["id"] if row else "usr-teacher-01"
 
@@ -995,14 +1062,26 @@ def api_update_teacher_profile(req: UpdateTeacherProfileRequest, authorization: 
     if req.avatar is not None:
         updates.append("avatar = ?")
         params.append(req.avatar)
+    if req.school_name is not None:
+        updates.append("school_name = ?")
+        params.append(req.school_name.strip())
+    if req.bio is not None:
+        updates.append("bio = ?")
+        params.append(req.bio.strip())
 
     if updates:
         updates.append("updated_at = datetime('now')")
         params.append(t_id)
         cur.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
-        conn.commit()
+
+    if req.school_name is not None:
+        cur.execute("UPDATE classes SET school_name = ?, updated_at = datetime('now') WHERE teacher_id = ? OR id = 'cls-sunflower'", (req.school_name.strip(), t_id))
+    if req.class_name is not None and req.class_name.strip():
+        cur.execute("UPDATE classes SET name = ?, updated_at = datetime('now') WHERE teacher_id = ? OR id = 'cls-sunflower'", (req.class_name.strip(), t_id))
+
+    conn.commit()
     conn.close()
-    return {"success": True, "message": "Educator profile updated"}
+    return {"success": True, "message": "Educator & school profile updated"}
 
 
 @router.get("/parent/profile")
@@ -1010,28 +1089,39 @@ def api_get_parent_profile(parent_id: Optional[str] = None, authorization: Optio
     """Get parent profile details and linked children info."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
     user = get_current_user_optional(authorization)
-    p_id = parent_id or (user["sub"] if user and user.get("role") == "parent" else "parent-user")
+    p_id = parent_id or (user["sub"] if user and user.get("role") in ("parent", "caregiver") else "parent-user")
 
-    cur.execute("SELECT id, username, display_name, email, phone, avatar, role, created_at FROM users WHERE id = ?", (p_id,))
+    cur.execute("SELECT id, username, display_name, email, phone, avatar, school_name, role, created_at FROM users WHERE id = ?", (p_id,))
     parent_row = cur.fetchone()
     if not parent_row:
         # Fallback to demo parent
-        cur.execute("SELECT id, username, display_name, email, phone, avatar, role, created_at FROM users WHERE role = 'parent' LIMIT 1")
+        cur.execute("""
+            SELECT id, username, display_name, email, phone, avatar, school_name, role, created_at
+            FROM users
+            WHERE role IN ('parent', 'caregiver') OR username = 'parent'
+            ORDER BY CASE WHEN role = 'parent' THEN 0 ELSE 1 END
+            LIMIT 1
+        """)
         parent_row = cur.fetchone()
 
     parent_data = dict(parent_row) if parent_row else {
         "id": "parent-user", "username": "parent", "display_name": "Elena Miller (Parent)",
-        "email": "elena.miller@example.com", "phone": "+1 (555) 234-5678", "avatar": "preset:guardian", "role": "parent"
+        "email": "elena.miller@example.com", "phone": "+1 (555) 234-5678", "avatar": "preset:guardian",
+        "school_name": "SkillSpark Inclusive Learning Academy", "role": "parent"
     }
 
     cur.execute("""
         SELECT s.id as student_id, s.full_name as student_name, s.dob, s.age,
                c.name as class_name, l.relationship, s.learning_objectives,
-               s.support_requirements, s.avatar
+               s.support_requirements, s.avatar,
+               COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(t.school_name, ''), 'SkillSpark Inclusive Learning Academy') as school_name,
+               COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(t.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as teacher_name
         FROM parent_student_links l
         JOIN students s ON l.student_id = s.id
         LEFT JOIN classes c ON s.class_id = c.id
+        LEFT JOIN users t ON c.teacher_id = t.id
         WHERE l.parent_id = ?
     """, (parent_data["id"],))
     children = [dict(r) for r in cur.fetchall()]
@@ -1041,9 +1131,12 @@ def api_get_parent_profile(parent_id: Optional[str] = None, authorization: Optio
         cur.execute("""
             SELECT s.id as student_id, s.full_name as student_name, s.dob, s.age,
                    c.name as class_name, 'Mother' as relationship, s.learning_objectives,
-                   s.support_requirements, s.avatar
+                   s.support_requirements, s.avatar,
+                   COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(t.school_name, ''), 'SkillSpark Inclusive Learning Academy') as school_name,
+                   COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(t.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as teacher_name
             FROM students s
             LEFT JOIN classes c ON s.class_id = c.id
+            LEFT JOIN users t ON c.teacher_id = t.id
             WHERE s.id = 'STU-1001'
         """)
         f_row = cur.fetchone()
@@ -1056,9 +1149,10 @@ def api_get_parent_profile(parent_id: Optional[str] = None, authorization: Optio
 
 @router.put("/parent/profile")
 def api_update_parent_profile(req: UpdateParentProfileRequest, parent_id: Optional[str] = None, authorization: Optional[str] = Header(None)):
-    """Update parent contact details."""
+    """Update parent contact details and linked child's school / teacher attribution."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
     user = get_current_user_optional(authorization)
     p_id = parent_id or (user["sub"] if user and user.get("role") == "parent" else "parent-user")
 
@@ -1084,6 +1178,9 @@ def api_update_parent_profile(req: UpdateParentProfileRequest, parent_id: Option
     if req.avatar is not None:
         updates.append("avatar = ?")
         params.append(req.avatar)
+    if req.school_name is not None:
+        updates.append("school_name = ?")
+        params.append(req.school_name.strip())
     if req.password:
         updates.append("password_hash = ?")
         params.append(hash_password(req.password))
@@ -1095,6 +1192,15 @@ def api_update_parent_profile(req: UpdateParentProfileRequest, parent_id: Option
 
     if req.relationship:
         cur.execute("UPDATE parent_student_links SET relationship = ? WHERE parent_id = ?", (req.relationship, p_id))
+
+    if req.school_name is not None or req.teacher_name is not None:
+        cur.execute("SELECT student_id FROM parent_student_links WHERE parent_id = ?", (p_id,))
+        linked_ids = [r["student_id"] for r in cur.fetchall()] or ["STU-1001"]
+        for sid in linked_ids:
+            if req.school_name is not None:
+                cur.execute("UPDATE students SET school_name = ?, updated_at = datetime('now') WHERE id = ?", (req.school_name.strip(), sid))
+            if req.teacher_name is not None:
+                cur.execute("UPDATE students SET custom_teacher_name = ?, updated_at = datetime('now') WHERE id = ?", (req.teacher_name.strip(), sid))
 
     conn.commit()
     conn.close()
@@ -1154,6 +1260,10 @@ def _enrich_parent_child_record(cur, ch: dict, notif_parent_id: Optional[str] = 
     bc_row = cur.fetchone()
     if bc_row:
         ch["band_certificate"] = dict(bc_row)
+    if "resolved_school_name" in ch:
+        ch["school_name"] = ch.pop("resolved_school_name")
+    if "resolved_teacher_name" in ch:
+        ch["teacher_name"] = ch.pop("resolved_teacher_name")
     return ch
 
 
@@ -1162,14 +1272,17 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
     """List all children linked to parent with full student IDs and parent details."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
 
     user = get_current_user_optional(authorization)
-    p_id = parent_id or (user["sub"] if user and user.get("role") == "parent" else None)
+    p_id = parent_id or (user["sub"] if user and user.get("role") in ("parent", "caregiver") else None)
     if not p_id:
         p_id = "parent-user"
 
     cur.execute("""
         SELECT s.*, s.id as student_id, u_stu.username as username, c.name as class_name, l.relationship,
+               COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(t.school_name, ''), NULLIF(u.school_name, ''), 'SkillSpark Inclusive Learning Academy') as resolved_school_name,
+               COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(t.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as resolved_teacher_name,
                u.display_name as parent_name, u.username as parent_username,
                u.email as parent_email, u.phone as parent_phone,
                p.attention_focus, p.motor_skills, p.communication_language,
@@ -1180,6 +1293,7 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
         JOIN users u ON l.parent_id = u.id
         LEFT JOIN users u_stu ON s.user_id = u_stu.id
         LEFT JOIN classes c ON s.class_id = c.id
+        LEFT JOIN users t ON c.teacher_id = t.id
         LEFT JOIN student_behavioral_profiles p ON s.id = p.student_id
         WHERE l.parent_id = ?
     """, (p_id,))
@@ -1189,6 +1303,8 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
         # Fallback to STU-1001 for resilient demo
         cur.execute("""
             SELECT s.*, s.id as student_id, 'alex' as username, c.name as class_name, 'Mother' as relationship,
+                   COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(t.school_name, ''), 'SkillSpark Inclusive Learning Academy') as resolved_school_name,
+                   COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(t.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as resolved_teacher_name,
                    'Elena Miller' as parent_name, 'parent' as parent_username,
                    'elena.miller@example.com' as parent_email, '+1 (555) 234-5678' as parent_phone,
                    p.attention_focus, p.motor_skills, p.communication_language,
@@ -1196,6 +1312,7 @@ def api_parent_children(parent_id: Optional[str] = None, authorization: Optional
                    p.confidence_score
             FROM students s
             LEFT JOIN classes c ON s.class_id = c.id
+            LEFT JOIN users t ON c.teacher_id = t.id
             LEFT JOIN student_behavioral_profiles p ON s.id = p.student_id
             WHERE s.id = 'STU-1001'
         """)
@@ -1324,13 +1441,15 @@ def api_send_message(req: SendMessageRequest):
 
 @router.get("/students/{student_id}/profile")
 def api_get_student_portal_profile(student_id: str):
-    """Retrieve child-friendly student profile, assigned teacher, and IEP focus."""
+    """Retrieve child-friendly student profile, school, assigned teacher, and IEP focus."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
     cur.execute("""
         SELECT s.id as student_id, s.full_name, s.dob, s.age, s.avatar,
                c.name as class_name, s.learning_objectives, s.support_requirements,
-               u.display_name as teacher_name
+               COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(u.school_name, ''), 'SkillSpark Inclusive Learning Academy') as school_name,
+               COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(u.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as teacher_name
         FROM students s
         LEFT JOIN classes c ON s.class_id = c.id
         LEFT JOIN users u ON c.teacher_id = u.id
@@ -1343,6 +1462,8 @@ def api_get_student_portal_profile(student_id: str):
     data = dict(row)
     if not data.get("teacher_name"):
         data["teacher_name"] = "Ms. Sarah Wilson (Lead Educator)"
+    if not data.get("school_name"):
+        data["school_name"] = "SkillSpark Inclusive Learning Academy"
 
     cur.execute("SELECT count(*) FROM game_sessions WHERE child_id IN (?, 'demo-child')", (student_id,))
     data["stars_earned"] = cur.fetchone()[0]
@@ -1362,9 +1483,10 @@ def api_get_student_portal_profile(student_id: str):
 
 @router.put("/students/{student_id}/profile")
 def api_update_student_self_profile(student_id: str, req: UpdateStudentSelfProfileRequest):
-    """Update student's editable profile details and display picture (avatar)."""
+    """Update student's editable profile details, school/teacher attribution, and DP (avatar)."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
     cur.execute("SELECT user_id FROM students WHERE id = ?", (student_id,))
     stu = cur.fetchone()
     if not stu:
@@ -1382,6 +1504,12 @@ def api_update_student_self_profile(student_id: str, req: UpdateStudentSelfProfi
     if req.age is not None:
         s_updates.append("age = ?")
         s_params.append(req.age)
+    if req.school_name is not None:
+        s_updates.append("school_name = ?")
+        s_params.append(req.school_name.strip())
+    if req.teacher_name is not None:
+        s_updates.append("custom_teacher_name = ?")
+        s_params.append(req.teacher_name.strip())
     if req.learning_objectives is not None:
         s_updates.append("learning_objectives = ?")
         s_params.append(req.learning_objectives.strip())
@@ -1830,13 +1958,17 @@ def api_get_student_report(student_id: str):
     """Generate structured 10-section report data for individual student progress report."""
     conn = get_db_connection()
     cur = conn.cursor()
+    _ensure_editable_metadata_columns(cur)
 
     # 1. Student Info
     cur.execute("""
-        SELECT s.*, u.username as username, c.name as class_name
+        SELECT s.*, u.username as username, c.name as class_name,
+               COALESCE(NULLIF(s.school_name, ''), NULLIF(c.school_name, ''), NULLIF(t.school_name, ''), 'SkillSpark Inclusive Learning Academy') as resolved_school_name,
+               COALESCE(NULLIF(s.custom_teacher_name, ''), NULLIF(t.display_name, ''), 'Ms. Sarah Wilson (Lead Educator)') as resolved_teacher_name
         FROM students s
         LEFT JOIN users u ON s.user_id = u.id
         LEFT JOIN classes c ON s.class_id = c.id
+        LEFT JOIN users t ON c.teacher_id = t.id
         WHERE s.id = ?
     """, (student_id,))
     stu = cur.fetchone()
@@ -1898,12 +2030,16 @@ def api_get_student_report(student_id: str):
     report = {
         "title": f"Individualized Skill Development & Behavioral Progress Report",
         "generated_at": datetime.utcnow().strftime("%B %d, %Y"),
+        "school_name": student_data.get("resolved_school_name") or "SkillSpark Inclusive Learning Academy",
+        "teacher_name": student_data.get("resolved_teacher_name") or "Ms. Sarah Wilson (Lead Educator)",
         "student": {
             "student_id": student_data["id"],
             "name": student_data["full_name"],
             "avatar": student_data.get("avatar"),
             "age": student_data["age"],
             "class": student_data["class_name"] or "Sunflower Room",
+            "school_name": student_data.get("resolved_school_name") or "SkillSpark Inclusive Learning Academy",
+            "teacher_name": student_data.get("resolved_teacher_name") or "Ms. Sarah Wilson (Lead Educator)",
             "learning_objectives": student_data["learning_objectives"],
             "interests": student_data["interests"],
             "support_requirements": student_data["support_requirements"],
@@ -1937,9 +2073,11 @@ class SaveBandCertificateRequest(BaseModel):
     band_tier_label: Optional[str] = ""
     educator_remarks: Optional[str] = ""
     verified_by_teacher: Optional[str] = ""
+    school_name: Optional[str] = ""
 
 
 def _ensure_band_table(cur):
+    _ensure_editable_metadata_columns(cur)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS student_band_certificates (
             id TEXT PRIMARY KEY,
@@ -1950,10 +2088,15 @@ def _ensure_band_table(cur):
             band_tier_label TEXT,
             educator_remarks TEXT,
             verified_by_teacher TEXT,
+            school_name TEXT,
             certified_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
     """)
+    try:
+        cur.execute("ALTER TABLE student_band_certificates ADD COLUMN school_name TEXT")
+    except Exception:
+        pass
 
 
 @router.get("/students/{student_id}/band-certificate")
@@ -1994,8 +2137,8 @@ def api_save_student_band_certificate(student_id: str, req: SaveBandCertificateR
         INSERT INTO student_band_certificates (
             id, student_id, ai_suggested_band, ai_breakdown_json,
             teacher_final_band, band_tier_label, educator_remarks,
-            verified_by_teacher, certified_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            verified_by_teacher, school_name, certified_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(student_id) DO UPDATE SET
             ai_suggested_band = excluded.ai_suggested_band,
             ai_breakdown_json = excluded.ai_breakdown_json,
@@ -2003,6 +2146,7 @@ def api_save_student_band_certificate(student_id: str, req: SaveBandCertificateR
             band_tier_label = excluded.band_tier_label,
             educator_remarks = excluded.educator_remarks,
             verified_by_teacher = excluded.verified_by_teacher,
+            school_name = excluded.school_name,
             certified_at = excluded.certified_at,
             updated_at = excluded.updated_at
     """, (
@@ -2014,6 +2158,7 @@ def api_save_student_band_certificate(student_id: str, req: SaveBandCertificateR
         req.band_tier_label or "",
         req.educator_remarks or "",
         req.verified_by_teacher or "Lead Educator",
+        req.school_name or "",
         now_str,
         now_str,
     ))

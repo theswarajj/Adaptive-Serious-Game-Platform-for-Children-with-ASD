@@ -58,7 +58,17 @@ const STICKER_COLLECTION = [
 ]
 
 export default function KidHome() {
-  const { name, logout, childId, userId, username, profiles, bandCertificates } = useAuthStore()
+  const {
+    name,
+    logout,
+    childId,
+    userId,
+    username,
+    profiles,
+    bandCertificates,
+    schoolName: globalSchoolName,
+    teacherName: globalTeacherName,
+  } = useAuthStore()
   const {
     calmMode: softTheme,
     largeText,
@@ -117,6 +127,10 @@ export default function KidHome() {
   const studentFirstName = kidFullName.split(' ')[0]
   const kidAvatar = kidCustom.avatar || studentProfile?.avatar || 'preset:boy'
   const kidClassName = kidCustom.className || studentProfile?.class_name || 'Sunflower Room'
+  const kidSchoolName =
+    kidCustom.schoolName || studentProfile?.school_name || globalSchoolName || 'SkillSpark Inclusive Learning Academy'
+  const kidTeacherName =
+    kidCustom.teacherName || studentProfile?.teacher_name || globalTeacherName || 'Ms. Sarah Wilson (Lead Special Educator)'
   const kidBio = kidCustom.bio || 'Ready for your next quest'
   const sid = studentProfile?.student_id || childId || 'STU-1001'
   const earnedBand =
@@ -413,7 +427,7 @@ export default function KidHome() {
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-500 font-medium mt-0.5">
-                  {kidClassName} • {kidBio}
+                  {kidSchoolName} • {kidClassName} • Teacher: {kidTeacherName}
                 </p>
               </div>
             </div>
@@ -785,6 +799,8 @@ export default function KidHome() {
           displayName: kidFullName,
           avatar: kidAvatar,
           className: kidClassName,
+          schoolName: kidSchoolName,
+          teacherName: kidTeacherName,
           age: studentProfile?.age ?? 7,
           bio: kidBio,
           learningGoals: studentProfile?.learning_objectives,
@@ -794,12 +810,14 @@ export default function KidHome() {
           setStudentProfile((prev: any) =>
             prev
               ? {
-                  ...prev,
-                  full_name: saved.displayName,
-                  avatar: saved.avatar,
-                  age: saved.age,
-                  class_name: saved.className,
-                }
+                ...prev,
+                full_name: saved.displayName,
+                avatar: saved.avatar,
+                age: saved.age,
+                class_name: saved.className,
+                school_name: saved.schoolName,
+                teacher_name: saved.teacherName,
+              }
               : prev
           )
         }

@@ -304,6 +304,7 @@ export const apiGetStudentProfile = (studentId: string) =>
     age?: number
     avatar?: string
     class_name?: string
+    school_name?: string
     learning_objectives?: string
     support_requirements?: string
     teacher_name?: string
@@ -511,6 +512,8 @@ export const apiUpdateParentProfile = (data: {
   relationship?: string
   avatar?: string
   password?: string
+  school_name?: string
+  teacher_name?: string
 }) =>
   apiFetch<{ success: boolean; message: string }>('/parent/profile', {
     method: 'PUT',
@@ -523,6 +526,9 @@ export const apiUpdateStudentSelfProfile = (
     full_name?: string
     avatar?: string
     age?: number
+    class_name?: string
+    school_name?: string
+    teacher_name?: string
     learning_objectives?: string
     support_requirements?: string
   }
@@ -540,6 +546,9 @@ export const apiGetTeacherProfile = () =>
     email?: string
     phone?: string
     avatar?: string
+    school_name?: string
+    class_name?: string
+    bio?: string
   }>('/teacher/profile')
 
 export const apiUpdateTeacherProfile = (data: {
@@ -547,6 +556,9 @@ export const apiUpdateTeacherProfile = (data: {
   email?: string
   phone?: string
   avatar?: string
+  school_name?: string
+  class_name?: string
+  bio?: string
 }) =>
   apiFetch<{ success: boolean; message: string }>('/teacher/profile', {
     method: 'PUT',
@@ -563,6 +575,7 @@ export interface BandCertificatePayload {
   band_tier_label?: string
   educator_remarks?: string
   verified_by_teacher?: string
+  school_name?: string
   certified_at?: string
 }
 
@@ -578,6 +591,7 @@ export const apiSaveStudentBandCertificate = (
     band_tier_label?: string
     educator_remarks?: string
     verified_by_teacher?: string
+    school_name?: string
   }
 ) =>
   apiFetch<BandCertificatePayload>(`/teacher/students/${studentId}/band-certificate`, {

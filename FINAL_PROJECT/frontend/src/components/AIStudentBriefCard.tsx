@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react'
 import {
   Award,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
   Gamepad2,
+  GraduationCap,
+  Pencil,
   Printer,
+  Save,
   Scale,
   ShieldCheck,
   Sparkles,
@@ -22,6 +26,8 @@ import { generateStudentProgressPdf } from '../utils/pdfReportGenerator'
 import {
   apiGetStudentBandCertificate,
   apiSaveStudentBandCertificate,
+  apiUpdateStudentSelfProfile,
+  apiUpdateTeacherProfile,
   type BandCertificatePayload,
 } from '../api/client'
 import { getAccountProfileKey, useAuthStore } from '../store/authStore'
@@ -37,6 +43,7 @@ export default function AIStudentBriefCard({
   attentionStatus,
   portalSource,
   downloadedBy,
+  schoolName,
   educatorName,
   guardianName,
   studentAvatar,
@@ -50,13 +57,25 @@ export default function AIStudentBriefCard({
   attentionStatus?: string
   portalSource: DownloadPortalSource
   downloadedBy: string
+  schoolName?: string
   educatorName?: string
   guardianName?: string
   studentAvatar?: string
   canEditBand?: boolean
   onPrintView?: () => void
 }) {
-  const { bandCertificates, saveBandCertificate, profiles, gamesCompleted } = useAuthStore()
+  const {
+    bandCertificates,
+    saveBandCertificate,
+    profiles,
+    gamesCompleted,
+    userId,
+    username,
+    schoolName: globalSchoolName,
+    teacherName: globalTeacherName,
+    updateAccountProfile,
+    updateInstitutionInfo,
+  } = useAuthStore()
   const studentId = student?.student_id || student?.id || 'STU-1001'
   const cachedCert = bandCertificates[studentId]
   const storedKidProfile = profiles[getAccountProfileKey('kid', undefined, studentId)] || {}
@@ -70,10 +89,43 @@ export default function AIStudentBriefCard({
   const [downloading, setDownloading] = useState(false)
   const [lastDownloadInfo, setLastDownloadInfo] = useState<string | null>(null)
 
+  const resolvedDefaultSchool = (
+    storedKidProfile.schoolName ||
+    schoolName ||
+    student?.school_name ||
+    cachedCert?.schoolName ||
+    serverCert?.school_name ||
+    globalSchoolName ||
+    'SkillSpark Inclusive Learning Academy'
+  ).trim()
+  const resolvedDefaultTeacher = (
+    storedKidProfile.teacherName ||
+    educatorName ||
+    student?.teacher_name ||
+    cachedCert?.verifiedByTeacher ||
+    serverCert?.verified_by_teacher ||
+    globalTeacherName ||
+    'Ms. Sarah Wilson (Lead Special Educator)'
+  ).trim()
+
+  const [editingAttribution, setEditingAttribution] = useState(false)
+  const [draftSchoolName, setDraftSchoolName] = useState<string>(resolvedDefaultSchool)
+  const [draftTeacherName, setDraftTeacherName] = useState<string>(resolvedDefaultTeacher)
+  const [savingAttribution, setSavingAttribution] = useState(false)
+  const [attributionToast, setAttributionToast] = useState<string | null>(null)
+
   const [draftBand, setDraftBand] = useState<number>(6.5)
   const [draftRemarks, setDraftRemarks] = useState<string>('')
   const [savingBand, setSavingBand] = useState(false)
   const [bandSavedToast, setBandSavedToast] = useState<string | null>(null)
+
+  useEffect(() => {
+    setDraftSchoolName(resolvedDefaultSchool)
+  }, [studentId, resolvedDefaultSchool])
+
+  useEffect(() => {
+    setDraftTeacherName(resolvedDefaultTeacher)
+  }, [studentId, resolvedDefaultTeacher])
 
   useEffect(() => {
     let cancelled = false
@@ -88,6 +140,7 @@ export default function AIStudentBriefCard({
             bandTierLabel: res.band_tier_label || getBandTierLabel(Number(res.teacher_final_band)),
             educatorRemarks: res.educator_remarks || '',
             verifiedByTeacher: res.verified_by_teacher || educatorName || 'Lead Educator',
+            schoolName: res.school_name || schoolName || globalSchoolName,
             certifiedAt: res.certified_at || formatCurrentTimestamp(),
           })
         } else {
@@ -100,20 +153,25 @@ export default function AIStudentBriefCard({
     return () => {
       cancelled = true
     }
-  }, [studentId, educatorName, saveBandCertificate])
+  }, [studentId, educatorName, schoolName, globalSchoolName, saveBandCertificate])
+
+  const liveSchoolName = draftSchoolName.trim() || resolvedDefaultSchool
+  const liveTeacherName = draftTeacherName.trim() || resolvedDefaultTeacher
 
   const activeOverride = cachedCert
     ? {
         teacherFinalBand: cachedCert.teacherFinalBand,
         educatorRemarks: cachedCert.educatorRemarks,
-        verifiedByTeacher: cachedCert.verifiedByTeacher,
+        verifiedByTeacher: liveTeacherName || cachedCert.verifiedByTeacher,
+        schoolName: liveSchoolName || cachedCert.schoolName,
         certifiedAt: cachedCert.certifiedAt,
       }
     : serverCert?.certified
     ? {
         teacherFinalBand: serverCert.teacher_final_band,
         educatorRemarks: serverCert.educator_remarks,
-        verifiedByTeacher: serverCert.verified_by_teacher,
+        verifiedByTeacher: liveTeacherName || serverCert.verified_by_teacher,
+        schoolName: liveSchoolName || serverCert.school_name,
         certifiedAt: serverCert.certified_at,
       }
     : null
@@ -128,7 +186,8 @@ export default function AIStudentBriefCard({
     attentionStatus,
     portalSource,
     downloadedBy,
-    educatorName,
+    schoolName: liveSchoolName,
+    educatorName: liveTeacherName,
     guardianName,
     studentAvatarOverride: resolvedStudentAvatar,
     bandOverride: activeOverride,
@@ -143,15 +202,85 @@ export default function AIStudentBriefCard({
     setBandSavedToast(null)
   }, [studentId, band.aiSuggestedBand, band.teacherFinalBand])
 
+  const handleSaveAttribution = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault()
+    const cleanSchool = draftSchoolName.trim() || 'SkillSpark Inclusive Learning Academy'
+    const cleanTeacher = draftTeacherName.trim() || 'Ms. Sarah Wilson (Lead Special Educator)'
+    setSavingAttribution(true)
+    setAttributionToast(null)
+    playTapSound()
+
+    updateInstitutionInfo({ schoolName: cleanSchool, teacherName: cleanTeacher })
+    updateAccountProfile(getAccountProfileKey('kid', undefined, studentId), {
+      schoolName: cleanSchool,
+      teacherName: cleanTeacher,
+    })
+    if (canEditBand) {
+      const tKey = getAccountProfileKey('teacher', userId || 'usr-teacher-01', undefined, username || 'teacher')
+      updateAccountProfile(tKey, {
+        displayName: cleanTeacher,
+        schoolName: cleanSchool,
+      })
+    }
+    if (cachedCert) {
+      saveBandCertificate(studentId, {
+        ...cachedCert,
+        verifiedByTeacher: cleanTeacher,
+        schoolName: cleanSchool,
+      })
+    }
+
+    try {
+      await apiUpdateStudentSelfProfile(studentId, {
+        school_name: cleanSchool,
+        teacher_name: cleanTeacher,
+      })
+      if (canEditBand) {
+        await apiUpdateTeacherProfile({
+          display_name: cleanTeacher,
+          school_name: cleanSchool,
+        })
+      }
+      if (cachedCert || serverCert?.certified) {
+        await apiSaveStudentBandCertificate(studentId, {
+          ai_suggested_band: band.aiSuggestedBand,
+          ai_breakdown_json: JSON.stringify(band.factors),
+          teacher_final_band: band.teacherFinalBand ?? band.effectiveBand,
+          band_tier_label: band.effectiveTierLabel,
+          educator_remarks: band.educatorRemarks,
+          verified_by_teacher: cleanTeacher,
+          school_name: cleanSchool,
+        })
+      }
+    } catch {
+      // Offline mode safely persists via authStore
+    }
+
+    playSuccessChime()
+    setDraftSchoolName(cleanSchool)
+    setDraftTeacherName(cleanTeacher)
+    setEditingAttribution(false)
+    setSavingAttribution(false)
+    setAttributionToast(`Updated report & certificate headers: ${cleanSchool} • ${cleanTeacher}`)
+    window.setTimeout(() => setAttributionToast(null), 4500)
+  }
+
   const handleCertifyBand = async () => {
     const cleanBand = Math.max(0, Math.min(10, Number(draftBand.toFixed(1))))
     const tierLabel = getBandTierLabel(cleanBand)
     const nowFormatted = formatCurrentTimestamp()
-    const verifier = educatorName || downloadedBy || 'Lead Educator'
+    const verifier = liveTeacherName || downloadedBy || 'Lead Educator'
+    const cleanSchool = liveSchoolName
 
     setSavingBand(true)
     setBandSavedToast(null)
     playTapSound()
+
+    updateInstitutionInfo({ schoolName: cleanSchool, teacherName: verifier })
+    updateAccountProfile(getAccountProfileKey('kid', undefined, studentId), {
+      schoolName: cleanSchool,
+      teacherName: verifier,
+    })
 
     saveBandCertificate(studentId, {
       aiSuggestedBand: band.aiSuggestedBand,
@@ -159,6 +288,7 @@ export default function AIStudentBriefCard({
       bandTierLabel: tierLabel,
       educatorRemarks: draftRemarks.trim() || band.educatorRemarks,
       verifiedByTeacher: verifier,
+      schoolName: cleanSchool,
       certifiedAt: nowFormatted,
     })
 
@@ -170,6 +300,7 @@ export default function AIStudentBriefCard({
         band_tier_label: tierLabel,
         educator_remarks: draftRemarks.trim() || band.educatorRemarks,
         verified_by_teacher: verifier,
+        school_name: cleanSchool,
       })
       setServerCert(saved)
     } catch {
@@ -178,7 +309,7 @@ export default function AIStudentBriefCard({
 
     playSuccessChime()
     setBandSavedToast(
-      `Official Certificate Band ${cleanBand.toFixed(1)}/10 certified and synced to Parent & Report PDF.`
+      `Official Certificate Band ${cleanBand.toFixed(1)}/10 certified under ${cleanSchool} (${verifier}).`
     )
     setSavingBand(false)
     window.setTimeout(() => setBandSavedToast(null), 5000)
@@ -199,7 +330,8 @@ export default function AIStudentBriefCard({
         attentionStatus,
         portalSource,
         downloadedBy,
-        educatorName,
+        schoolName: liveSchoolName,
+        educatorName: liveTeacherName,
         guardianName,
         studentAvatarOverride: resolvedStudentAvatar,
         bandOverride: activeOverride,
@@ -208,7 +340,7 @@ export default function AIStudentBriefCard({
       const result = await generateStudentProgressPdf(finalReport)
       playSuccessChime()
       setLastDownloadInfo(
-        `Saved ${result.filename} (${result.pageCount} pages incl. Student Photo, 15-Game Marks & Band Certificate) • ${portalSource} • ${formatCurrentTimestamp(freshNow)}`
+        `Saved ${result.filename} (${result.pageCount} pages • ${liveSchoolName} • ${liveTeacherName}) • ${portalSource} • ${formatCurrentTimestamp(freshNow)}`
       )
     } finally {
       setDownloading(false)
@@ -266,6 +398,77 @@ export default function AIStudentBriefCard({
         </div>
       </div>
 
+      {/* Inline Editable School & Teacher Attribution Bar */}
+      <div className="p-3.5 sm:px-4 rounded-2xl bg-slate-50/90 border border-slate-200/80 space-y-3 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span className="text-slate-400 font-semibold">School:</span>
+              <strong className="text-slate-900">{liveSchoolName}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <GraduationCap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className="text-slate-400 font-semibold">Teacher:</span>
+              <strong className="text-slate-900">{liveTeacherName}</strong>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              playTapSound()
+              setEditingAttribution((v) => !v)
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-pill hover:bg-white text-[11px] font-bold text-sky-700 cursor-pointer"
+          >
+            <Pencil className="w-3 h-3" />
+            <span>{editingAttribution ? 'Close Editor' : 'Edit School & Teacher'}</span>
+          </button>
+        </div>
+
+        {editingAttribution && (
+          <form onSubmit={handleSaveAttribution} className="grid sm:grid-cols-12 gap-2.5 pt-2 border-t border-slate-200/70 text-xs">
+            <div className="sm:col-span-5">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                School / Institution Name
+              </label>
+              <input
+                type="text"
+                value={draftSchoolName}
+                onChange={(e) => setDraftSchoolName(e.target.value)}
+                placeholder="Enter school or center name..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold text-slate-900 focus:border-[#1CB0F6] focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-5">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Teacher / Lead Educator Name
+              </label>
+              <input
+                type="text"
+                value={draftTeacherName}
+                onChange={(e) => setDraftTeacherName(e.target.value)}
+                placeholder="Enter teacher full name..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold text-slate-900 focus:border-[#1CB0F6] focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-2 flex items-end">
+              <GlassButton3D type="submit" variant="green" disabled={savingAttribution} className="w-full py-2 text-xs">
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingAttribution ? 'Saving...' : 'Save'}</span>
+              </GlassButton3D>
+            </div>
+          </form>
+        )}
+
+        {attributionToast && (
+          <div className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#58CC02] shrink-0" />
+            <span>{attributionToast}</span>
+          </div>
+        )}
+      </div>
+
       {lastDownloadInfo && (
         <div className="p-3 rounded-2xl bg-emerald-50/90 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-[#58CC02] shrink-0" />
@@ -305,13 +508,71 @@ export default function AIStudentBriefCard({
                 </span>
               </div>
 
-              <h3 className="font-[var(--font-display)] font-bold text-lg sm:text-xl text-white">
+              <h3
+                style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
+                className="font-bold text-xl sm:text-2xl tracking-tight text-white"
+              >
                 {band.effectiveTierLabel}
               </h3>
 
               <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
                 {band.educatorRemarks}
               </p>
+
+              {/* Inline 0.0–10.0 Visual Band Scale Bar */}
+              <div className="pt-2.5 max-w-xl space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-300/90">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
+                    AI Benchmark: <strong className="text-sky-200">{band.aiSuggestedBand.toFixed(1)}</strong>
+                  </span>
+                  {band.teacherCertified ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" />
+                      Certified Final Band: <strong className="text-amber-300">{band.effectiveBand.toFixed(1)}</strong>
+                    </span>
+                  ) : (
+                    <span className="text-amber-300/80">Pending Educator Certification</span>
+                  )}
+                </div>
+
+                <div className="relative h-3.5 rounded-full bg-slate-950/90 border border-white/10 overflow-visible flex items-center px-0.5">
+                  <div
+                    className="h-2 rounded-full bg-gradient-to-r from-amber-500/80 via-sky-400/80 to-emerald-400/90 transition-all duration-500"
+                    style={{ width: `${Math.min(Math.max(band.effectiveBand * 10, 2), 100)}%` }}
+                  />
+                  {[2, 4, 6, 8].map((tick) => (
+                    <span
+                      key={tick}
+                      className="absolute top-0 bottom-0 w-px bg-white/15 pointer-events-none"
+                      style={{ left: `${tick * 10}%` }}
+                    />
+                  ))}
+                  {/* AI Benchmark pin */}
+                  <span
+                    title={`AI Benchmark: ${band.aiSuggestedBand.toFixed(1)} / 10`}
+                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-sky-300 border-2 border-slate-950 shadow-[0_0_8px_rgba(56,189,248,0.8)] pointer-events-none"
+                    style={{ left: `${Math.min(Math.max(band.aiSuggestedBand * 10, 2), 98)}%` }}
+                  />
+                  {/* Certified Final Band pin */}
+                  {band.teacherCertified && (
+                    <span
+                      title={`Certified Final Band: ${band.effectiveBand.toFixed(1)} / 10`}
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-amber-400 border-2 border-slate-950 shadow-[0_0_10px_rgba(251,191,36,0.9)] pointer-events-none"
+                      style={{ left: `${Math.min(Math.max(band.effectiveBand * 10, 2), 98)}%` }}
+                    />
+                  )}
+                </div>
+
+                <div className="flex justify-between text-[9px] font-mono text-slate-400 tabular-nums">
+                  <span>0.0</span>
+                  <span>2.0</span>
+                  <span>4.0</span>
+                  <span>6.0</span>
+                  <span>8.0</span>
+                  <span>10.0</span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -427,7 +688,33 @@ export default function AIStudentBriefCard({
                 </div>
               </div>
 
-              <div className="md:col-span-7 space-y-2">
+              <div className="md:col-span-7 space-y-2.5">
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1">
+                      Authorizing Teacher Name
+                    </label>
+                    <input
+                      type="text"
+                      value={draftTeacherName}
+                      onChange={(e) => setDraftTeacherName(e.target.value)}
+                      placeholder="Teacher full name..."
+                      className="w-full px-3 py-1.5 rounded-xl bg-white/10 border border-white/20 text-xs font-semibold text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1">
+                      Issuing School / Institution
+                    </label>
+                    <input
+                      type="text"
+                      value={draftSchoolName}
+                      onChange={(e) => setDraftSchoolName(e.target.value)}
+                      placeholder="School / Academy name..."
+                      className="w-full px-3 py-1.5 rounded-xl bg-white/10 border border-white/20 text-xs font-semibold text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
                 <label className="block text-[11px] font-bold text-slate-300">
                   Educator Certificate Citation &amp; Verification Note
                 </label>
@@ -440,7 +727,7 @@ export default function AIStudentBriefCard({
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-[11px] text-slate-400">
-                    Signed by: <strong className="text-white">{educatorName || downloadedBy}</strong>
+                    Signed by: <strong className="text-white">{liveTeacherName}</strong> • <strong className="text-amber-300">{liveSchoolName}</strong>
                   </span>
                   <GlassButton3D
                     variant="green"
@@ -530,6 +817,51 @@ export default function AIStudentBriefCard({
             <span>{showAllGamesTable ? 'Collapse' : 'Show All 15 Marks'}</span>
             {showAllGamesTable ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
+        </div>
+
+        {/* 5-Level Tier Mastery Summary Strip */}
+        <div className="px-5 py-3 bg-slate-50/75 border-b border-slate-200/60 grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {[
+            { level: 1, label: 'L1 Focus' },
+            { level: 2, label: 'L2 Emotion' },
+            { level: 3, label: 'L3 Speech' },
+            { level: 4, label: 'L4 Social' },
+            { level: 5, label: 'L5 Real-World' },
+          ].map((tier) => {
+            const tierGames = previewReport.gameMarks.filter((g) => g.level === tier.level)
+            const tierAvg =
+              tierGames.length > 0
+                ? tierGames.reduce((sum, g) => sum + g.markOutOf10, 0) / tierGames.length
+                : 0
+            const masteredInTier = tierGames.filter((g) => g.status === 'Mastered').length
+            return (
+              <div
+                key={tier.level}
+                className="px-3 py-2 rounded-xl bg-white border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-slate-800 truncate">{tier.label}</div>
+                  <div className="text-[10px] font-medium text-slate-400">
+                    {masteredInTier}/{tierGames.length} mastered
+                  </div>
+                </div>
+                <span
+                  className={`font-[var(--font-display)] font-bold text-sm tabular-nums shrink-0 ${
+                    tierAvg >= 7
+                      ? 'text-emerald-700'
+                      : tierAvg >= 4
+                      ? 'text-sky-700'
+                      : tierAvg > 0
+                      ? 'text-amber-700'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {tierAvg.toFixed(1)}
+                  <span className="text-[9px] font-mono text-slate-400">/10</span>
+                </span>
+              </div>
+            )
+          })}
         </div>
 
         {showAllGamesTable && (

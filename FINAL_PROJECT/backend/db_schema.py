@@ -64,7 +64,7 @@ def migrate_users_table(conn):
     cur.execute("PRAGMA table_info(users);")
     user_cols = {r[1] for r in cur.fetchall()}
     if user_cols:
-        for col_name, col_type in (("password_hash", "TEXT"), ("email", "TEXT"), ("phone", "TEXT"), ("avatar", "TEXT")):
+        for col_name, col_type in (("password_hash", "TEXT"), ("email", "TEXT"), ("phone", "TEXT"), ("avatar", "TEXT"), ("school_name", "TEXT"), ("bio", "TEXT")):
             if col_name not in user_cols:
                 try:
                     cur.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_type};")
@@ -92,6 +92,8 @@ def init_enhanced_db():
             email TEXT,
             phone TEXT,
             avatar TEXT,
+            school_name TEXT,
+            bio TEXT,
             status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive', 'suspended')),
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -104,6 +106,7 @@ def init_enhanced_db():
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             description TEXT,
+            school_name TEXT,
             teacher_id TEXT NOT NULL REFERENCES users(id),
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -119,6 +122,8 @@ def init_enhanced_db():
             dob TEXT,
             age INTEGER,
             class_id TEXT REFERENCES classes(id),
+            school_name TEXT,
+            custom_teacher_name TEXT,
             learning_objectives TEXT,
             interests TEXT,
             preferred_activities TEXT,
@@ -306,11 +311,14 @@ def init_enhanced_db():
         );
     """)
 
-    # Idempotent column upgrades on existing ai_recommendations databases
+    # Idempotent column upgrades on existing ai_recommendations, classes, and students databases
     for alter_sql in [
         "ALTER TABLE ai_recommendations ADD COLUMN alternative_games_json TEXT",
         "ALTER TABLE ai_recommendations ADD COLUMN attention_status TEXT DEFAULT 'engaged'",
         "ALTER TABLE ai_recommendations ADD COLUMN bandit_breakdown_json TEXT",
+        "ALTER TABLE classes ADD COLUMN school_name TEXT",
+        "ALTER TABLE students ADD COLUMN school_name TEXT",
+        "ALTER TABLE students ADD COLUMN custom_teacher_name TEXT",
     ]:
         try:
             cur.execute(alter_sql)
@@ -328,10 +336,15 @@ def init_enhanced_db():
             band_tier_label TEXT,
             educator_remarks TEXT,
             verified_by_teacher TEXT,
+            school_name TEXT,
             certified_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
     """)
+    try:
+        cur.execute("ALTER TABLE student_band_certificates ADD COLUMN school_name TEXT")
+    except sqlite3.OperationalError:
+        pass
 
     conn.commit()
     conn.close()
@@ -346,12 +359,21 @@ def seed_demo_data():
     now = datetime.utcnow().isoformat()
 
     # 1. Teacher Admin Account
-    cur.execute("SELECT id FROM users WHERE username = 'teacher'")
-    if not cur.fetchone():
+    cur.execute("SELECT id FROM users WHERE username = 'teacher' OR role IN ('teacher', 'therapist') LIMIT 1")
+    teacher_row = cur.fetchone()
+    if not teacher_row:
+        teacher_id_val = "usr-teacher-01"
         cur.execute("""
-            INSERT INTO users (id, username, display_name, role, password_hash, status, created_at)
-            VALUES ('usr-teacher-01', 'teacher', 'Ms. Sarah Wilson (Lead Educator)', 'teacher', ?, 'active', ?)
+            INSERT INTO users (id, username, display_name, role, password_hash, school_name, bio, status, created_at)
+            VALUES ('usr-teacher-01', 'teacher', 'Ms. Sarah Wilson (Lead Educator)', 'teacher', ?, 'SkillSpark Inclusive Learning Academy', 'Special Educator & ASD Learning Specialist', 'active', ?)
         """, (hash_password("teacher123"), now))
+    else:
+        teacher_id_val = teacher_row["id"]
+        cur.execute("""
+            UPDATE users
+            SET school_name = COALESCE(NULLIF(school_name, ''), 'SkillSpark Inclusive Learning Academy')
+            WHERE id = ?
+        """, (teacher_id_val,))
 
     # 2. Parent Account
     cur.execute("SELECT id FROM users WHERE username = 'parent'")
@@ -362,12 +384,17 @@ def seed_demo_data():
         """, (hash_password("parent123"), now))
 
     # 3. Class
-    cur.execute("SELECT id FROM classes WHERE id = 'cls-sunflower'")
-    if not cur.fetchone():
+    cur.execute("SELECT id, teacher_id FROM classes WHERE id = 'cls-sunflower'")
+    cls_row = cur.fetchone()
+    if not cls_row:
         cur.execute("""
-            INSERT INTO classes (id, name, description, teacher_id, created_at)
-            VALUES ('cls-sunflower', 'Sunflower Room (Early Primary)', 'Supportive classroom focusing on communication and joint attention.', 'usr-teacher-01', ?)
-        """, (now,))
+            INSERT INTO classes (id, name, description, school_name, teacher_id, created_at)
+            VALUES ('cls-sunflower', 'Sunflower Room (Early Primary)', 'Supportive classroom focusing on communication and joint attention.', 'SkillSpark Inclusive Learning Academy', ?, ?)
+        """, (teacher_id_val, now))
+    else:
+        cur.execute("SELECT id FROM users WHERE id = ?", (cls_row["teacher_id"],))
+        if not cur.fetchone():
+            cur.execute("UPDATE classes SET teacher_id = ? WHERE id = 'cls-sunflower'", (teacher_id_val,))
 
     # 4. Student 1: Alex Miller
     cur.execute("SELECT id FROM users WHERE username = 'alex'")

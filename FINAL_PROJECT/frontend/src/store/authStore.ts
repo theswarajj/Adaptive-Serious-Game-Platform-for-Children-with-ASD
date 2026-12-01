@@ -10,10 +10,15 @@ export interface AccountProfileData {
   phone?: string
   bio?: string
   className?: string
+  schoolName?: string
+  teacherName?: string
   age?: number
   relationship?: string
   learningGoals?: string
 }
+
+export const DEFAULT_SCHOOL_NAME = 'SkillSpark Inclusive Learning Academy'
+export const DEFAULT_TEACHER_NAME = 'Ms. Sarah Wilson (Lead Special Educator)'
 
 export function getAccountProfileKey(
   role: UserRole | null,
@@ -37,6 +42,10 @@ export interface UserState {
   isLoggedIn: boolean
   pendingGreeting: boolean
 
+  // Editable school / institution and lead teacher defaults synced across portals & PDFs
+  schoolName: string
+  teacherName: string
+
   // Persistent per-account editable profile & display picture settings
   profiles: Record<string, AccountProfileData>
 
@@ -50,6 +59,7 @@ export interface UserState {
       bandTierLabel: string
       educatorRemarks: string
       verifiedByTeacher: string
+      schoolName?: string
       certifiedAt: string
     }
   >
@@ -73,6 +83,7 @@ export interface UserState {
   dismissGreeting: () => void
   triggerGreeting: () => void
   updateAccountProfile: (accountKey: string, patch: Partial<AccountProfileData>) => void
+  updateInstitutionInfo: (patch: { schoolName?: string; teacherName?: string }) => void
   saveBandCertificate: (
     studentId: string,
     cert: {
@@ -81,6 +92,7 @@ export interface UserState {
       bandTierLabel: string
       educatorRemarks: string
       verifiedByTeacher: string
+      schoolName?: string
       certifiedAt: string
     }
   ) => void
@@ -100,6 +112,8 @@ export const useAuthStore = create<UserState>()(
       token: undefined,
       isLoggedIn: false,
       pendingGreeting: false,
+      schoolName: DEFAULT_SCHOOL_NAME,
+      teacherName: DEFAULT_TEACHER_NAME,
       profiles: {},
       bandCertificates: {},
       unlockedLevels: [1],
@@ -150,12 +164,34 @@ export const useAuthStore = create<UserState>()(
         const prev = state.profiles[accountKey] || {}
         const updated = { ...prev, ...patch }
         const currentKey = getAccountProfileKey(state.role, state.userId, state.childId, state.username)
+        const nextSchool =
+          patch.schoolName && patch.schoolName.trim()
+            ? patch.schoolName.trim()
+            : state.schoolName
+        const nextTeacher =
+          accountKey.startsWith('teacher:') && patch.displayName && patch.displayName.trim()
+            ? patch.displayName.trim()
+            : patch.teacherName && patch.teacherName.trim()
+            ? patch.teacherName.trim()
+            : state.teacherName
         set({
           profiles: {
             ...state.profiles,
             [accountKey]: updated,
           },
+          schoolName: nextSchool,
+          teacherName: nextTeacher,
           ...(accountKey === currentKey && patch.displayName ? { name: patch.displayName } : {}),
+        })
+      },
+
+      updateInstitutionInfo: (patch) => {
+        const state = get()
+        const cleanSchool = patch.schoolName?.trim()
+        const cleanTeacher = patch.teacherName?.trim()
+        set({
+          ...(cleanSchool ? { schoolName: cleanSchool } : {}),
+          ...(cleanTeacher ? { teacherName: cleanTeacher } : {}),
         })
       },
 

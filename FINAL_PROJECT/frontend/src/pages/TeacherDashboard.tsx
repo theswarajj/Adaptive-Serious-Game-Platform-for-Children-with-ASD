@@ -268,7 +268,16 @@ export const GAME_ENHANCED_META: Record<string, { domain: string; domainIcon: st
 type TabType = 'overview' | 'ranking' | 'curriculum' | 'students' | 'parents' | 'security' | 'observations' | 'messages' | 'report'
 
 export default function TeacherDashboard() {
-  const { name, logout, userId, username, profiles } = useAuthStore()
+  const {
+    name,
+    logout,
+    userId,
+    username,
+    profiles,
+    schoolName: globalSchoolName,
+    teacherName: globalTeacherName,
+    updateAccountProfile,
+  } = useAuthStore()
   const calmMode = useSensoryStore((s) => s.calmMode)
   const navigate = useNavigate()
 
@@ -348,6 +357,8 @@ export default function TeacherDashboard() {
     dob: '',
     age: 7,
     class_id: 'cls-sunflower',
+    school_name: '',
+    teacher_name: '',
     avatar: 'boy-1',
     status: 'active',
     learning_objectives: '',
@@ -819,16 +830,30 @@ export default function TeacherDashboard() {
   }
 
   const handleOpenEditStudent = (stu: any) => {
+    const stuCustom = profiles[getAccountProfileKey('kid', undefined, stu.id)] || {}
     setEditStudentForm({
       id: stu.id,
-      full_name: stu.full_name || '',
+      full_name: stuCustom.displayName || stu.full_name || '',
       username: stu.username || (stu.id === 'STU-1001' ? 'alex' : stu.id === 'STU-1002' ? 'maya' : ''),
       dob: stu.dob || '2019-04-12',
-      age: stu.age || 7,
+      age: stuCustom.age ?? stu.age ?? 7,
       class_id: stu.class_id || 'cls-sunflower',
-      avatar: stu.avatar || 'boy-1',
+      school_name:
+        stuCustom.schoolName ||
+        stu.school_name ||
+        profiles[getAccountProfileKey('teacher', userId, undefined, username)]?.schoolName ||
+        globalSchoolName ||
+        'SkillSpark Inclusive Learning Academy',
+      teacher_name:
+        stuCustom.teacherName ||
+        stu.teacher_name ||
+        profiles[getAccountProfileKey('teacher', userId, undefined, username)]?.displayName ||
+        name ||
+        globalTeacherName ||
+        'Ms. Sarah Wilson (Lead Special Educator)',
+      avatar: stuCustom.avatar || stu.avatar || 'boy-1',
       status: stu.status || 'active',
-      learning_objectives: stu.learning_objectives || '',
+      learning_objectives: stuCustom.learningGoals || stu.learning_objectives || '',
       interests: stu.interests || '',
       preferred_activities: stu.preferred_activities || '',
       support_requirements: stu.support_requirements || '',
@@ -842,12 +867,24 @@ export default function TeacherDashboard() {
     e.preventDefault()
     setEditStudentSaving(true)
     setEditStudentError(null)
+    const cleanName = editStudentForm.full_name.trim()
+    const cleanSchool = editStudentForm.school_name.trim()
+    const cleanTeacher = editStudentForm.teacher_name.trim()
     try {
+      updateAccountProfile(getAccountProfileKey('kid', undefined, editStudentForm.id), {
+        displayName: cleanName,
+        age: Number(editStudentForm.age),
+        schoolName: cleanSchool || undefined,
+        teacherName: cleanTeacher || undefined,
+        learningGoals: editStudentForm.learning_objectives,
+      })
       await apiUpdateStudent(editStudentForm.id, {
         ...editStudentForm,
-        full_name: editStudentForm.full_name.trim(),
+        full_name: cleanName,
         username: editStudentForm.username.trim().toLowerCase(),
         age: Number(editStudentForm.age),
+        school_name: cleanSchool,
+        teacher_name: cleanTeacher,
       })
       setEditStudentSuccess('Student record saved.')
       await loadDashboard()
@@ -857,7 +894,7 @@ export default function TeacherDashboard() {
         setEditStudentSuccess(null)
       }, 900)
     } catch (err: any) {
-      setEditStudentError(err?.message || 'Failed to save student')
+      setEditStudentError(err?.message || 'Saved locally (server offline).')
     } finally {
       setEditStudentSaving(false)
     }
@@ -927,9 +964,11 @@ export default function TeacherDashboard() {
   const teacherAccKey = getAccountProfileKey('teacher', userId, undefined, username)
   const teacherCustom = profiles[teacherAccKey] || {}
   const teacherDisplayName =
-    teacherCustom.displayName || teacherProfile?.display_name || name || 'Ms. Sarah Wilson'
+    teacherCustom.displayName || teacherProfile?.display_name || name || globalTeacherName || 'Ms. Sarah Wilson (Lead Special Educator)'
+  const teacherSchoolName =
+    teacherCustom.schoolName || teacherProfile?.school_name || globalSchoolName || 'SkillSpark Inclusive Learning Academy'
   const teacherAvatar = teacherCustom.avatar || teacherProfile?.avatar || 'preset:educator'
-  const teacherRoomName = teacherCustom.className || 'Sunflower Room'
+  const teacherRoomName = teacherCustom.className || teacherProfile?.class_name || 'Sunflower Room'
 
   const switchTeacherTab = (tab: TabType) => {
     playFilterSelectSound()
@@ -1048,8 +1087,8 @@ export default function TeacherDashboard() {
                 <span className="font-[var(--font-display)] font-bold text-lg text-slate-900 group-hover:text-[#1CB0F6] transition-colors">
                   Educator Console
                 </span>
-                <span className="hidden xl:block text-[10px] font-bold text-slate-400">
-                  {teacherDisplayName} • {teacherRoomName}
+                <span className="hidden xl:block text-[10px] font-bold text-slate-400 truncate max-w-[210px]">
+                  {teacherDisplayName} • {teacherSchoolName}
                 </span>
               </div>
             </button>
@@ -1855,7 +1894,16 @@ export default function TeacherDashboard() {
                                     </span>
                                   </div>
                                   <p className="text-xs text-indigo-200 mt-1">
-                                    {selectedStudentDetail.class_name || 'Sunflower Room'} • Readiness{' '}
+                                    {profiles[getAccountProfileKey('kid', undefined, selectedStudentDetail.id)]?.schoolName ||
+                                      selectedStudentDetail.school_name ||
+                                      teacherSchoolName}{' '}
+                                    • {selectedStudentDetail.class_name || teacherRoomName} • Teacher:{' '}
+                                    <span className="text-white font-semibold">
+                                      {profiles[getAccountProfileKey('kid', undefined, selectedStudentDetail.id)]?.teacherName ||
+                                        selectedStudentDetail.teacher_name ||
+                                        teacherDisplayName}
+                                    </span>{' '}
+                                    • Readiness{' '}
                                     <strong className="text-emerald-300 tabular-nums">
                                       {Math.round((selectedStudentDetail.confidence_score || bp.confidence_score || 0.85) * 100)}%
                                     </strong>
@@ -2015,7 +2063,16 @@ export default function TeacherDashboard() {
                               ].filter((o: any) => !o.student_id || o.student_id === selectedStudentDetail.id)}
                               portalSource="Teacher Educator Console"
                               downloadedBy={teacherDisplayName}
-                              educatorName={teacherDisplayName}
+                              schoolName={
+                                profiles[getAccountProfileKey('kid', undefined, selectedStudentDetail.id)]?.schoolName ||
+                                selectedStudentDetail.school_name ||
+                                teacherSchoolName
+                              }
+                              educatorName={
+                                profiles[getAccountProfileKey('kid', undefined, selectedStudentDetail.id)]?.teacherName ||
+                                selectedStudentDetail.teacher_name ||
+                                teacherDisplayName
+                              }
                               studentAvatar={
                                 profiles[getAccountProfileKey('kid', undefined, selectedStudentDetail.id)]?.avatar ||
                                 selectedStudentDetail.avatar
@@ -2335,7 +2392,7 @@ export default function TeacherDashboard() {
                   {(securityRoleFilter === 'all' || securityRoleFilter === 'teacher') && (
                     <div className="glass-surface-elevated p-6 space-y-4">
                       <h3 className="font-[var(--font-display)] font-bold text-base text-slate-900">
-                        Educator Master Password ({name || 'Ms. Sarah Wilson'})
+                        Educator Master Password ({teacherDisplayName})
                       </h3>
                       <form onSubmit={handleUpdateTeacherPassword} className="grid md:grid-cols-3 gap-3 text-xs">
                         <input
@@ -2478,7 +2535,22 @@ export default function TeacherDashboard() {
               )}
 
               {/* TAB 8: REPORT */}
-              {activeTab === 'report' && reportData && (
+              {activeTab === 'report' && reportData && (() => {
+                const repStudentId = reportData.student?.student_id || selectedStudentId
+                const repKidCustom = profiles[getAccountProfileKey('kid', undefined, repStudentId)] || {}
+                const repSchoolName =
+                  repKidCustom.schoolName ||
+                  reportData.school_name ||
+                  reportData.student?.school_name ||
+                  selectedStudentDetail?.school_name ||
+                  teacherSchoolName
+                const repTeacherName =
+                  repKidCustom.teacherName ||
+                  reportData.teacher_name ||
+                  reportData.student?.teacher_name ||
+                  selectedStudentDetail?.teacher_name ||
+                  teacherDisplayName
+                return (
                 <div className="max-w-4xl mx-auto space-y-6">
                   <AIStudentBriefCard
                     student={{
@@ -2494,16 +2566,9 @@ export default function TeacherDashboard() {
                     ].filter((o: any) => !o.student_id || o.student_id === (reportData.student?.student_id || selectedStudentId))}
                     portalSource="Teacher Educator Console"
                     downloadedBy={teacherDisplayName}
-                    educatorName={teacherDisplayName}
-                    studentAvatar={
-                      profiles[
-                        getAccountProfileKey(
-                          'kid',
-                          undefined,
-                          reportData.student?.student_id || selectedStudentId
-                        )
-                      ]?.avatar || selectedStudentDetail?.avatar
-                    }
+                    schoolName={repSchoolName}
+                    educatorName={repTeacherName}
+                    studentAvatar={repKidCustom.avatar || selectedStudentDetail?.avatar}
                     canEditBand={true}
                     onPrintView={() => window.print()}
                   />
@@ -2512,12 +2577,14 @@ export default function TeacherDashboard() {
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5">
                     <div>
                       <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-                        Progress Report
+                        {repSchoolName} • Progress Report
                       </span>
                       <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900 mt-1">
                         {reportData.title}
                       </h2>
-                      <p className="text-xs text-slate-400">Generated {reportData.generated_at}</p>
+                      <p className="text-xs text-slate-400">
+                        Generated {reportData.generated_at} • Class Teacher: <strong className="text-slate-600">{repTeacherName}</strong>
+                      </p>
                     </div>
                     <div className="flex items-center gap-2 no-print">
                       <GlassButton3D variant="frosted" onClick={() => switchTeacherTab('students')} className="px-3.5 py-2 text-xs">
@@ -2548,7 +2615,8 @@ export default function TeacherDashboard() {
                   </div>
                 </div>
               </div>
-              )}
+                )
+              })()}
             </motion.div>
           </AnimatePresence>
         )}
@@ -2685,23 +2753,51 @@ export default function TeacherDashboard() {
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <input
-              type="number"
-              min={3}
-              max={18}
-              value={editStudentForm.age}
-              onChange={(e) => setEditStudentForm((p) => ({ ...p, age: parseInt(e.target.value) || 7 }))}
-              className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50"
-            />
-            <select
-              value={editStudentForm.class_id}
-              onChange={(e) => setEditStudentForm((p) => ({ ...p, class_id: e.target.value }))}
-              className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50"
-            >
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
+            <div>
+              <label className="block font-bold text-slate-500 mb-1">Age</label>
+              <input
+                type="number"
+                min={3}
+                max={18}
+                value={editStudentForm.age}
+                onChange={(e) => setEditStudentForm((p) => ({ ...p, age: parseInt(e.target.value) || 7 }))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-500 mb-1">Classroom</label>
+              <select
+                value={editStudentForm.class_id}
+                onChange={(e) => setEditStudentForm((p) => ({ ...p, class_id: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50"
+              >
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-500 mb-1">School / Institution Name</label>
+              <input
+                type="text"
+                value={editStudentForm.school_name}
+                onChange={(e) => setEditStudentForm((p) => ({ ...p, school_name: e.target.value }))}
+                placeholder="School / Academy name"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-500 mb-1">Assigned Teacher Name</label>
+              <input
+                type="text"
+                value={editStudentForm.teacher_name}
+                onChange={(e) => setEditStudentForm((p) => ({ ...p, teacher_name: e.target.value }))}
+                placeholder="Lead Educator / Teacher name"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+              />
+            </div>
           </div>
           <textarea
             rows={2}
@@ -2875,17 +2971,28 @@ export default function TeacherDashboard() {
           email: teacherCustom.email || teacherProfile?.email || 'sarah.wilson@skillspark.edu',
           phone: teacherCustom.phone || teacherProfile?.phone || '+1 (555) 390-1122',
           className: teacherRoomName,
-          bio: teacherCustom.bio || 'Special Educator & ASD Learning Specialist',
+          schoolName: teacherSchoolName,
+          teacherName: teacherDisplayName,
+          bio: teacherCustom.bio || teacherProfile?.bio || 'Special Educator & ASD Learning Specialist',
         }}
-        onSaved={(saved) =>
+        onSaved={(saved) => {
           setTeacherProfile((prev: any) => ({
             ...(prev || {}),
             display_name: saved.displayName,
+            school_name: saved.schoolName,
+            class_name: saved.className,
+            bio: saved.bio,
             avatar: saved.avatar,
             email: saved.email,
             phone: saved.phone,
           }))
-        }
+          if (selectedStudentDetail) {
+            updateAccountProfile(getAccountProfileKey('kid', undefined, selectedStudentDetail.id), {
+              schoolName: saved.schoolName,
+              teacherName: saved.displayName,
+            })
+          }
+        }}
       />
     </div>
   )

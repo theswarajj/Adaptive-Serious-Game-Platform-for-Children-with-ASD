@@ -19,6 +19,8 @@ export interface ProfileModalSeed {
   phone?: string
   bio?: string
   className?: string
+  schoolName?: string
+  teacherName?: string
   age?: number
   relationship?: string
   learningGoals?: string
@@ -40,7 +42,18 @@ export default function ProfileSettingsModal({
   seed?: ProfileModalSeed
   onSaved?: (saved: ProfileModalSeed) => void
 }) {
-  const { role, name, userId, childId, username, profiles, updateAccountProfile } = useAuthStore()
+  const {
+    role,
+    name,
+    userId,
+    childId,
+    username,
+    schoolName: globalSchoolName,
+    teacherName: globalTeacherName,
+    profiles,
+    updateAccountProfile,
+    updateInstitutionInfo,
+  } = useAuthStore()
   const calmMode = useSensoryStore((s) => s.calmMode)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -55,6 +68,8 @@ export default function ProfileSettingsModal({
     phone: stored.phone || seed?.phone || '',
     bio: stored.bio || seed?.bio || '',
     className: stored.className || seed?.className || 'Sunflower Room',
+    schoolName: stored.schoolName || seed?.schoolName || globalSchoolName || 'SkillSpark Inclusive Learning Academy',
+    teacherName: stored.teacherName || seed?.teacherName || globalTeacherName || 'Ms. Sarah Wilson (Lead Special Educator)',
     age: stored.age ?? seed?.age ?? 7,
     relationship: stored.relationship || seed?.relationship || 'Mother / Guardian',
     learningGoals: stored.learningGoals || seed?.learningGoals || '',
@@ -74,6 +89,8 @@ export default function ProfileSettingsModal({
       phone: current.phone || seed?.phone || '',
       bio: current.bio || seed?.bio || '',
       className: current.className || seed?.className || 'Sunflower Room',
+      schoolName: current.schoolName || seed?.schoolName || globalSchoolName || 'SkillSpark Inclusive Learning Academy',
+      teacherName: current.teacherName || seed?.teacherName || globalTeacherName || 'Ms. Sarah Wilson (Lead Special Educator)',
       age: current.age ?? seed?.age ?? 7,
       relationship: current.relationship || seed?.relationship || 'Mother / Guardian',
       learningGoals: current.learningGoals || seed?.learningGoals || '',
@@ -81,7 +98,7 @@ export default function ProfileSettingsModal({
     })
     setStatusMsg(null)
     setErrMsg(null)
-  }, [open, resolvedKey, profiles, seed, name, childId, portalRole])
+  }, [open, resolvedKey, profiles, seed, name, childId, portalRole, globalSchoolName, globalTeacherName])
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -107,6 +124,12 @@ export default function ProfileSettingsModal({
     setStatusMsg(null)
 
     const cleanName = form.displayName.trim()
+    const cleanSchool = form.schoolName?.trim() || globalSchoolName || 'SkillSpark Inclusive Learning Academy'
+    const cleanTeacher =
+      portalRole === 'teacher'
+        ? cleanName
+        : form.teacherName?.trim() || globalTeacherName || 'Ms. Sarah Wilson (Lead Special Educator)'
+
     updateAccountProfile(resolvedKey, {
       displayName: cleanName,
       avatar: form.avatar,
@@ -114,9 +137,15 @@ export default function ProfileSettingsModal({
       phone: form.phone?.trim(),
       bio: form.bio?.trim(),
       className: form.className?.trim(),
+      schoolName: cleanSchool,
+      teacherName: cleanTeacher,
       age: form.age,
       relationship: form.relationship?.trim(),
       learningGoals: form.learningGoals?.trim(),
+    })
+    updateInstitutionInfo({
+      schoolName: cleanSchool,
+      teacherName: cleanTeacher,
     })
 
     // Sync to backend when online; local store keeps custom settings cleanly even offline
@@ -126,6 +155,8 @@ export default function ProfileSettingsModal({
           full_name: cleanName,
           avatar: form.avatar,
           age: form.age,
+          school_name: cleanSchool,
+          teacher_name: cleanTeacher,
           learning_objectives: form.learningGoals,
         })
       } else if (portalRole === 'parent') {
@@ -135,6 +166,8 @@ export default function ProfileSettingsModal({
           phone: form.phone,
           relationship: form.relationship,
           avatar: form.avatar,
+          school_name: cleanSchool,
+          teacher_name: cleanTeacher,
         })
       } else if (portalRole === 'teacher') {
         await apiUpdateTeacherProfile({
@@ -142,6 +175,9 @@ export default function ProfileSettingsModal({
           email: form.email,
           phone: form.phone,
           avatar: form.avatar,
+          school_name: cleanSchool,
+          class_name: form.className?.trim(),
+          bio: form.bio?.trim(),
         })
       }
     } catch {
@@ -149,8 +185,8 @@ export default function ProfileSettingsModal({
     }
 
     playSuccessChime()
-    setStatusMsg('Profile & display picture saved!')
-    onSaved?.({ ...form, displayName: cleanName })
+    setStatusMsg('Profile, school & teacher info saved!')
+    onSaved?.({ ...form, displayName: cleanName, schoolName: cleanSchool, teacherName: cleanTeacher })
     setSaving(false)
     window.setTimeout(() => {
       onClose()
@@ -270,7 +306,9 @@ export default function ProfileSettingsModal({
               {/* Editable Profile Fields */}
               <div className="grid sm:grid-cols-2 gap-3 text-xs">
                 <div className="sm:col-span-2">
-                  <label className="block font-bold text-slate-600 mb-1">Full Display Name *</label>
+                  <label className="block font-bold text-slate-600 mb-1">
+                    {portalRole === 'teacher' ? 'Full Display Name (Teacher Name) *' : 'Full Display Name *'}
+                  </label>
                   <input
                     type="text"
                     required
@@ -280,6 +318,31 @@ export default function ProfileSettingsModal({
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/90 font-semibold text-slate-900 focus:border-[#1CB0F6] focus:outline-none"
                   />
                 </div>
+
+                <div className={portalRole === 'teacher' ? 'sm:col-span-2' : ''}>
+                  <label className="block font-bold text-slate-600 mb-1">School / Institution Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={form.schoolName || ''}
+                    onChange={(e) => setForm((p) => ({ ...p, schoolName: e.target.value }))}
+                    placeholder="e.g. Sunrise Inclusive Academy"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/90 font-semibold text-slate-900 focus:border-[#1CB0F6] focus:outline-none"
+                  />
+                </div>
+
+                {portalRole !== 'teacher' && (
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">Class Teacher / Educator Name</label>
+                    <input
+                      type="text"
+                      value={form.teacherName || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, teacherName: e.target.value }))}
+                      placeholder="e.g. Ms. Sarah Wilson"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/90 font-semibold text-slate-900 focus:border-[#1CB0F6] focus:outline-none"
+                    />
+                  </div>
+                )}
 
                 {portalRole === 'kid' ? (
                   <>
