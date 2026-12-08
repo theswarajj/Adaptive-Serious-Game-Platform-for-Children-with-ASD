@@ -1,5 +1,5 @@
 import { useParams, Link, useNavigate } from 'react-router-dom'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { useAuthStore } from '../store/authStore'
 import { useSensoryStore } from '../store/sensoryStore'
 import { getGameById, LEVEL_INFO } from '../data/games'
@@ -8,7 +8,9 @@ import GameIntroOutro from '../components/GameIntroOutro'
 import NutmegMascot from '../components/NutmegMascot'
 import { PremiumSceneArtwork, getPremiumCardTheme } from '../components/PremiumGameCard'
 import SquirrelGuideCompanion from '../components/SquirrelGuideCompanion'
-import { AmbientAuroraBg } from '../components/PremiumMotion'
+import { AmbientAuroraBg, TiltCard3D } from '../components/PremiumMotion'
+
+const Nutmeg3D = lazy(() => import('../components/Nutmeg3D'))
 import {
   ArrowLeft,
   Camera,
@@ -682,7 +684,7 @@ export default function GameLaunch() {
                 playTapSound()
                 setIframeKey((k) => k + 1)
               }}
-              className="btn-3d btn-3d-blue text-xs px-3 py-2 text-white flex items-center gap-1.5 cursor-pointer"
+              className="glass-btn-3d glass-btn-blue text-xs px-3 py-2 flex items-center gap-1.5 cursor-pointer"
               title="Restart 3D simulation"
             >
               <span>🔄</span>
@@ -693,7 +695,7 @@ export default function GameLaunch() {
                 playTapSound()
                 setIsPaused(true)
               }}
-              className="btn-3d btn-3d-teal text-xs px-3.5 py-2 text-white flex items-center gap-1.5 cursor-pointer"
+              className="glass-btn-3d glass-btn-amber text-xs px-3.5 py-2 flex items-center gap-1.5 cursor-pointer"
               title="Take a sensory pause"
             >
               <span>☕</span>
@@ -704,7 +706,7 @@ export default function GameLaunch() {
                 playTapSound()
                 handleFinish()
               }}
-              className="btn-3d btn-3d-green text-xs px-4 py-2 text-white cursor-pointer"
+              className="glass-btn-3d glass-btn-green text-xs px-4 py-2 cursor-pointer"
             >
               ✅ I&apos;m Done!
             </button>
@@ -718,7 +720,7 @@ export default function GameLaunch() {
                   setGameState('launch')
                 }
               }}
-              className="btn-3d btn-3d-rose text-xs px-3.5 py-2 text-white font-bold cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-rose-500/90 hover:bg-rose-500 border border-rose-300/40 text-xs text-white font-bold shadow-md transition-colors cursor-pointer"
               title="Exit Game"
             >
               ✕ {role === 'teacher' ? 'Exit Test' : 'Exit'}
@@ -1279,7 +1281,7 @@ export default function GameLaunch() {
         {game.level >= 1 && game.level <= 5 ? (() => {
           const cardTheme = getPremiumCardTheme(game.id, game.level, false, role === 'teacher')
           return (
-            <div className="glass-surface-elevated mb-6 animate-fadeInUp overflow-hidden">
+            <TiltCard3D intensity={3} glowColor={cardTheme.glowColor} className="mb-6 animate-fadeInUp overflow-hidden">
               {/* Rich Illustrated Scene Header */}
               <div className="relative h-36 sm:h-40 overflow-hidden" style={{ background: cardTheme.bannerBg }}>
                 <div className="absolute inset-0">
@@ -1297,8 +1299,12 @@ export default function GameLaunch() {
               </div>
 
               <div className="px-6 sm:px-8 pb-7 pt-0 text-center relative z-10">
-                <div className="flex items-center justify-center gap-4 -mt-12 mb-4">
-                  <NutmegMascot mood="excited" size="md" />
+                <div className="flex items-center justify-center gap-3 -mt-14 mb-3">
+                  <div className="drop-shadow-md">
+                    <Suspense fallback={<NutmegMascot mood="excited" size="md" />}>
+                      <Nutmeg3D sizePx={104} action="cheer" />
+                    </Suspense>
+                  </div>
                   <div
                     className={`w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center text-6xl bg-gradient-to-br ${cardTheme.iconBg} shadow-lg border-4 border-white/90 animate-float`}
                   >
@@ -1322,7 +1328,7 @@ export default function GameLaunch() {
                   </span>
                 </div>
               </div>
-            </div>
+            </TiltCard3D>
           )
         })() : (
           <div className="glass-surface-elevated p-8 sm:p-10 text-center mb-6 animate-fadeInUp relative overflow-hidden">

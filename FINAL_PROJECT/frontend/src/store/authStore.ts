@@ -20,6 +20,44 @@ export interface AccountProfileData {
 export const DEFAULT_SCHOOL_NAME = 'SkillSpark Inclusive Learning Academy'
 export const DEFAULT_TEACHER_NAME = 'Ms. Sarah Wilson (Lead Special Educator)'
 
+export interface BandSectionWeights {
+  gamesScoreWeight: number
+  domainProfileWeight: number
+  teacherObsWeight: number
+  parentObsWeight: number
+  practiceVolumeWeight: number
+}
+
+export const DEFAULT_BAND_WEIGHTS: BandSectionWeights = {
+  gamesScoreWeight: 40,
+  domainProfileWeight: 20,
+  teacherObsWeight: 15,
+  parentObsWeight: 15,
+  practiceVolumeWeight: 10,
+}
+
+export interface UploadedObservationRecord {
+  id: string
+  studentId: string
+  source: 'Educator' | 'Parent' | 'Parent Feedback'
+  date: string
+  notes?: string
+  home_notes?: string
+  comments?: string
+  attention_rating?: number
+  emotional_regulation?: number
+  peer_interaction?: number
+  motor_skills?: number
+  routine_transitions?: number
+  communication_attempts?: number
+  sensory_sensitivity?: number
+  enjoyment_rating?: number
+  frustration_level?: number
+  assistance_needed?: number
+  strategies_used?: string
+  regulation_strategies?: string
+}
+
 export function getAccountProfileKey(
   role: UserRole | null,
   userId?: string,
@@ -48,6 +86,11 @@ export interface UserState {
 
   // Persistent per-account editable profile & display picture settings
   profiles: Record<string, AccountProfileData>
+
+  // Persistent editable band valuation weights (Classroom Default + Per-Student Override)
+  defaultBandWeights: BandSectionWeights
+  studentBandWeights: Record<string, BandSectionWeights>
+  uploadedStudentRecords: Record<string, UploadedObservationRecord[]>
 
   // Teacher-certified 10-point student performance band certificates
   bandCertificates: Record<
@@ -96,6 +139,10 @@ export interface UserState {
       certifiedAt: string
     }
   ) => void
+  saveDefaultBandWeights: (weights: BandSectionWeights) => void
+  saveStudentBandWeights: (studentId: string, weights: BandSectionWeights) => void
+  clearStudentBandWeights: (studentId: string) => void
+  addUploadedStudentRecord: (studentId: string, record: UploadedObservationRecord) => void
   logout: () => void
   completeLevel: (level: number) => void
   recordSession: (gameId: string, durationMinutes: number) => void
@@ -115,6 +162,9 @@ export const useAuthStore = create<UserState>()(
       schoolName: DEFAULT_SCHOOL_NAME,
       teacherName: DEFAULT_TEACHER_NAME,
       profiles: {},
+      defaultBandWeights: { ...DEFAULT_BAND_WEIGHTS },
+      studentBandWeights: {},
+      uploadedStudentRecords: {},
       bandCertificates: {},
       unlockedLevels: [1],
       completedLevels: [],
@@ -204,6 +254,36 @@ export const useAuthStore = create<UserState>()(
               studentId,
               ...cert,
             },
+          },
+        })
+      },
+
+      saveDefaultBandWeights: (weights) => set({ defaultBandWeights: { ...weights } }),
+
+      saveStudentBandWeights: (studentId, weights) => {
+        const state = get()
+        set({
+          studentBandWeights: {
+            ...state.studentBandWeights,
+            [studentId]: { ...weights },
+          },
+        })
+      },
+
+      clearStudentBandWeights: (studentId) => {
+        const state = get()
+        const next = { ...state.studentBandWeights }
+        delete next[studentId]
+        set({ studentBandWeights: next })
+      },
+
+      addUploadedStudentRecord: (studentId, record) => {
+        const state = get()
+        const prev = state.uploadedStudentRecords[studentId] || []
+        set({
+          uploadedStudentRecords: {
+            ...state.uploadedStudentRecords,
+            [studentId]: [record, ...prev].slice(0, 30),
           },
         })
       },

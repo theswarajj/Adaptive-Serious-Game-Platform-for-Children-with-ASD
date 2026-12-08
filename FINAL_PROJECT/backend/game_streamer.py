@@ -1180,7 +1180,7 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         y = y_base + bob_offset
 
         pulse_r = r + 10 + int((math.sin(t * 4.5) + 1.0) * 5)
-        ring_col = (100, 245, 255) if is_bonus else tuple(min(255, c + 40) for c in color)
+        ring_col = (100, 245, 255) if is_bonus else tuple(min(255, c + 45) for c in color)
         cv2.circle(frame, (x, y), pulse_r, ring_col, 2, cv2.LINE_AA)
 
         if hovered:
@@ -1188,8 +1188,24 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
             cv2.circle(frame, (x, y), glow_r + 6, (130, 255, 170), 2, cv2.LINE_AA)
             cv2.circle(frame, (x, y), glow_r, (255, 255, 255), 4, cv2.LINE_AA)
 
-        cv2.circle(frame, (x, y), r, color, -1, cv2.LINE_AA)
-        cv2.circle(frame, (x, y), r, (255, 255, 255) if not is_bonus else (210, 255, 255), 3, cv2.LINE_AA)
+        # Translucent iridescent soap-bubble fill + inner prism glow (fast bounded ROI blend)
+        h_f, w_f = frame.shape[:2]
+        x1, y1 = max(0, x - r - 4), max(0, y - r - 4)
+        x2, y2 = min(w_f, x + r + 5), min(h_f, y + r + 5)
+        if x2 > x1 and y2 > y1:
+            roi = frame[y1:y2, x1:x2]
+            overlay = roi.copy()
+            lx, ly = x - x1, y - y1
+            cv2.circle(overlay, (lx, ly), r, color, -1, cv2.LINE_AA)
+            inner_tint = tuple(min(255, c + 65) for c in color)
+            cv2.circle(overlay, (lx, ly), max(8, int(r * 0.72)), inner_tint, -1, cv2.LINE_AA)
+            cv2.addWeighted(overlay, 0.52 if is_bonus else 0.44, roi, 0.48 if is_bonus else 0.56, 0, roi)
+
+        # Dual iridescent rim rings (outer luminous cyan/white + inner pastel sheen)
+        rim_outer = (210, 255, 255) if is_bonus else (255, 255, 255)
+        rim_inner = (130, 245, 255) if is_bonus else tuple(min(255, c + 70) for c in color)
+        cv2.circle(frame, (x, y), max(4, r - 3), rim_inner, 2, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), r, rim_outer, 3, cv2.LINE_AA)
 
         if is_bonus:
             _draw_l1_star_poly(frame, x, y, r * 0.48, r * 0.22, (255, 255, 255), (255, 240, 160), 2, rot_rad=t * 0.8)
@@ -1198,6 +1214,7 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         shine_cy = y - r // 3
         cv2.ellipse(frame, (shine_cx, shine_cy), (r // 4, r // 6), -30, 0, 360, (255, 255, 255), -1, cv2.LINE_AA)
         cv2.circle(frame, (x - r // 2, y - r // 6), max(4, r // 11), (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x + r // 3, y + r // 3), max(3, r // 14), (245, 255, 255), -1, cv2.LINE_AA)
 
         pts = []
         for i in range(16):

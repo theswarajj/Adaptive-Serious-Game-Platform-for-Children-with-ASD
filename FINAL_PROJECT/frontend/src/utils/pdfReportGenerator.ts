@@ -446,12 +446,20 @@ function drawVerificationSeal(ctx: CanvasRenderingContext2D, cx: number, cy: num
   ctx.lineWidth = 2.2
   ctx.stroke()
 
-  // Crisp inner rings
+  // Crisp inner rings + 24 beaded guilloche pearls
   ctx.beginPath()
   ctx.arc(0, 0, 58, 0, Math.PI * 2)
   ctx.strokeStyle = primary
   ctx.lineWidth = 2
   ctx.stroke()
+
+  for (let b = 0; b < 24; b++) {
+    const ba = (b * Math.PI * 2) / 24
+    ctx.beginPath()
+    ctx.arc(Math.cos(ba) * 63, Math.sin(ba) * 63, 1.5, 0, Math.PI * 2)
+    ctx.fillStyle = secondary
+    ctx.fill()
+  }
 
   ctx.beginPath()
   ctx.arc(0, 0, 52, 0, Math.PI * 2)
@@ -460,6 +468,12 @@ function drawVerificationSeal(ctx: CanvasRenderingContext2D, cx: number, cy: num
   ctx.lineWidth = 1.2
   ctx.stroke()
   ctx.setLineDash([])
+
+  ctx.beginPath()
+  ctx.arc(0, 0, 46, 0, Math.PI * 2)
+  ctx.strokeStyle = gold ? 'rgba(180, 83, 9, 0.28)' : 'rgba(5, 150, 105, 0.25)'
+  ctx.lineWidth = 1
+  ctx.stroke()
 
   // Center Dark Ribbon Strip
   drawRoundedRect(ctx, -64, -14, 128, 28, 14)
@@ -854,6 +868,84 @@ function renderPageOne(
 
   y += 130
 
+  // Executive 4-Card KPI Telemetry Strip
+  const kpiW = (CONTENT_W - 42) / 4
+  const kpiCards = [
+    {
+      accent: '#D97706',
+      bg: 'rgba(255, 251, 235, 0.94)',
+      label: 'PERFORMANCE STANDING',
+      value: `${band.effectiveBand.toFixed(1)} / 10`,
+      sub: band.teacherCertified ? 'Teacher Certified ★' : 'Strict AI Benchmark',
+    },
+    {
+      accent: '#059669',
+      bg: 'rgba(236, 253, 245, 0.94)',
+      label: '15-GAME SCORECARD',
+      value: `${pSum.totalScore.toFixed(1)} / ${pSum.maxPossibleScore}`,
+      sub: `${Math.round((pSum.totalScore / Math.max(1, pSum.maxPossibleScore)) * 100)}% Platform Index`,
+    },
+    {
+      accent: '#0284C7',
+      bg: 'rgba(240, 249, 255, 0.94)',
+      label: 'QUEST MASTERY',
+      value: `${pSum.masteredCount} / ${pSum.totalGames} Quests`,
+      sub: `Attempted Avg: ${pSum.attemptedAverageOutOf10.toFixed(1)}/10`,
+    },
+    {
+      accent: '#6366F1',
+      bg: 'rgba(238, 242, 255, 0.94)',
+      label: 'ACTIVE PRACTICE',
+      value: `${report.student.totalMinutes} mins`,
+      sub: `${report.student.sessionsCount} Verified Rounds`,
+    },
+  ]
+
+  kpiCards.forEach((k, idx) => {
+    const kx = MARGIN_X + idx * (kpiW + 14)
+    drawRoundedRect(ctx, kx, y, kpiW, 74, 13)
+    ctx.fillStyle = k.bg
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.9)'
+    ctx.lineWidth = 1.1
+    ctx.stroke()
+
+    drawRoundedRect(ctx, kx, y, 6, 74, 3)
+    ctx.fillStyle = k.accent
+    ctx.fill()
+
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillStyle = k.accent
+    ctx.font = `700 10px ${FONT_BODY}`
+    ctx.fillText(k.label, kx + 15, y + 11)
+
+    ctx.fillStyle = '#0B1324'
+    drawFittedText(
+      ctx,
+      k.value,
+      kx + 15,
+      y + 27,
+      kpiW - 24,
+      (s) => `700 ${s}px ${FONT_DISPLAY}`,
+      21,
+      14
+    )
+
+    ctx.fillStyle = '#475569'
+    drawFittedText(
+      ctx,
+      k.sub,
+      kx + 15,
+      y + 53,
+      kpiW - 24,
+      (s) => `600 ${s}px ${FONT_BODY}`,
+      11,
+      9
+    )
+  })
+  y += 90
+
   // Section 1: AI Suggestion Note & Narrative Card
   ctx.font = `500 15px ${FONT_BODY}`
   const execLines = wrapText(ctx, report.aiSuggestionNote.executiveParagraph, CONTENT_W - 56).slice(0, 4)
@@ -972,6 +1064,64 @@ function renderPageOne(
     ctx.fillText(`${d.status} • ${d.interpretation.slice(0, 68)}`, bx + 16, dy + 49)
   })
 
+  y += secH + 22
+  // Clinical Guidance & Immediate Next Focus Highlight Strip
+  const topDom = [...report.domains].sort((a, b) => b.score - a.score)[0]
+  const nextImp = report.improvements[0]
+  drawRoundedRect(ctx, MARGIN_X, y, CONTENT_W, 82, 15)
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.92)'
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.95)'
+  ctx.lineWidth = 1.2
+  ctx.stroke()
+
+  ctx.textBaseline = 'top'
+  ctx.textAlign = 'left'
+  ctx.fillStyle = '#059669'
+  ctx.font = `700 10.5px ${FONT_BODY}`
+  ctx.fillText('STRONGEST OBSERVED DOMAIN', MARGIN_X + 20, y + 14)
+  ctx.fillStyle = '#0F172A'
+  drawFittedText(
+    ctx,
+    `${topDom?.label || 'Adaptive Daily Skills'} (${topDom?.score ?? 85}%)`,
+    MARGIN_X + 20,
+    y + 33,
+    330,
+    (s) => `700 ${s}px ${FONT_DISPLAY}`,
+    17,
+    12
+  )
+
+  ctx.fillStyle = '#D97706'
+  ctx.font = `700 10.5px ${FONT_BODY}`
+  ctx.fillText('NEXT INSTRUCTIONAL PRIORITY', MARGIN_X + 380, y + 14)
+  ctx.fillStyle = '#0F172A'
+  drawFittedText(
+    ctx,
+    nextImp ? `${nextImp.domain} → ${nextImp.recommendedGameName}` : 'Sustained Cross-Skill Enrichment',
+    MARGIN_X + 380,
+    y + 33,
+    360,
+    (s) => `700 ${s}px ${FONT_DISPLAY}`,
+    16.5,
+    11.5
+  )
+
+  ctx.fillStyle = '#0284C7'
+  ctx.font = `700 10.5px ${FONT_BODY}`
+  ctx.fillText('CERTIFICATION STATUS', MARGIN_X + 775, y + 14)
+  ctx.fillStyle = band.teacherCertified ? '#059669' : '#B45309'
+  drawFittedText(
+    ctx,
+    band.teacherCertified ? `Signed Off • Band ${band.effectiveBand.toFixed(1)}/10` : 'Awaiting Educator Sign-Off',
+    MARGIN_X + 775,
+    y + 33,
+    300,
+    (s) => `700 ${s}px ${FONT_BODY}`,
+    14.5,
+    11
+  )
+
   return canvas
 }
 
@@ -1054,22 +1204,39 @@ function renderPageTwo(report: StudentAISynthesisReport, totalPages: number): HT
       gamesInLvl.length > 0
         ? gamesInLvl.reduce((a, b) => a + b.markOutOf10, 0) / gamesInLvl.length
         : 0
+    const masteredLvl = gamesInLvl.filter((g) => g.status === 'Mastered').length
     const px = MARGIN_X + (lvl - 1) * (lvlPillW + 10)
-    drawRoundedRect(ctx, px, y, lvlPillW, 42, 10)
+    const accent = lvlAvg >= 7 ? '#059669' : lvlAvg >= 4 ? '#0284C7' : '#D97706'
+    drawRoundedRect(ctx, px, y, lvlPillW, 56, 10)
     ctx.fillStyle = 'rgba(241, 245, 249, 0.94)'
     ctx.fill()
     ctx.strokeStyle = 'rgba(203, 213, 225, 0.9)'
     ctx.lineWidth = 1
     ctx.stroke()
 
+    ctx.textAlign = 'left'
     ctx.fillStyle = '#475569'
-    ctx.font = `700 11px ${FONT_BODY}`
-    ctx.fillText(lvlNames[lvl - 1], px + 12, y + 8)
-    ctx.fillStyle = lvlAvg >= 6 ? '#059669' : '#0284C7'
-    ctx.font = `700 14px ${FONT_MONO}`
-    ctx.fillText(`Avg ${lvlAvg.toFixed(1)} / 10`, px + 12, y + 23)
+    ctx.font = `700 10.5px ${FONT_BODY}`
+    ctx.fillText(lvlNames[lvl - 1], px + 11, y + 8)
+
+    ctx.textAlign = 'right'
+    ctx.fillStyle = '#64748B'
+    ctx.font = `600 10px ${FONT_MONO}`
+    ctx.fillText(`${masteredLvl}/${gamesInLvl.length}★`, px + lvlPillW - 11, y + 9)
+
+    ctx.textAlign = 'left'
+    ctx.fillStyle = accent
+    ctx.font = `700 13.5px ${FONT_MONO}`
+    ctx.fillText(`Avg ${lvlAvg.toFixed(1)} / 10`, px + 11, y + 24)
+
+    drawRoundedRect(ctx, px + 11, y + 43, lvlPillW - 22, 5, 2.5)
+    ctx.fillStyle = '#E2E8F0'
+    ctx.fill()
+    drawRoundedRect(ctx, px + 11, y + 43, Math.max(4, ((lvlPillW - 22) * lvlAvg) / 10), 5, 2.5)
+    ctx.fillStyle = accent
+    ctx.fill()
   }
-  y += 52
+  y += 66
 
   // 15-Game Table Header
   drawRoundedRect(ctx, MARGIN_X, y, CONTENT_W, 36, 10)
@@ -1134,14 +1301,30 @@ function renderPageTwo(report: StudentAISynthesisReport, totalPages: number): HT
     ctx.fillText(gm.status, MARGIN_X + 700, y + 12)
 
     ctx.fillStyle = '#64748B'
-    ctx.font = `500 11px ${FONT_BODY}`
     const basisClip =
-      gm.performanceSource.length > 29 ? `${gm.performanceSource.slice(0, 27)}…` : gm.performanceSource
-    ctx.fillText(basisClip, MARGIN_X + 818, y + 13)
+      gm.performanceSource.length > 26 ? `${gm.performanceSource.slice(0, 24)}…` : gm.performanceSource
+    drawFittedText(
+      ctx,
+      basisClip,
+      MARGIN_X + 818,
+      y + 13,
+      142,
+      (s) => `500 ${s}px ${FONT_BODY}`,
+      11,
+      8.5
+    )
+
+    const barColor =
+      gm.markOutOf10 >= 7.0 ? '#059669' : gm.markOutOf10 >= 4.0 ? '#0284C7' : gm.markOutOf10 > 0 ? '#D97706' : '#94A3B8'
+    drawRoundedRect(ctx, MARGIN_X + 972, y + 15, 52, 6, 3)
+    ctx.fillStyle = '#E2E8F0'
+    ctx.fill()
+    drawRoundedRect(ctx, MARGIN_X + 972, y + 15, Math.max(0, (52 * gm.markOutOf10) / 10), 6, 3)
+    ctx.fillStyle = barColor
+    ctx.fill()
 
     ctx.textAlign = 'right'
-    ctx.fillStyle =
-      gm.markOutOf10 >= 7.0 ? '#059669' : gm.markOutOf10 >= 4.0 ? '#0284C7' : gm.markOutOf10 > 0 ? '#D97706' : '#94A3B8'
+    ctx.fillStyle = barColor
     ctx.font = `700 14.5px ${FONT_MONO}`
     ctx.fillText(`${gm.markOutOf10.toFixed(1)}`, PAGE_W - MARGIN_X - 16, y + 11)
     ctx.textAlign = 'left'
@@ -1181,13 +1364,18 @@ function renderPageThree(report: StudentAISynthesisReport, totalPages: number): 
 
   ctx.fillStyle = '#0B1324'
   ctx.font = `700 21px ${FONT_DISPLAY}`
-  ctx.fillText('Section 5  •  Strict 10-Point Band Valuation Scale & Audit Ledger', MARGIN_X, y)
+  ctx.fillText('Section 5  •  Weighted Multi-Source Band Calculation & Audit Ledger', MARGIN_X, y)
   ctx.fillStyle = '#64748B'
-  ctx.font = `500 13.5px ${FONT_BODY}`
-  ctx.fillText(
-    'Multi-factor non-linear valuation across domain balance & all-15-game rigor; final band certified by educator.',
+  ctx.font = `500 13px ${FONT_BODY}`
+  drawFittedText(
+    ctx,
+    `Combines 15-game scores, 6-domain readiness, educator observations, parent home logs & practice consistency (${band.weightSourceLabel}).`,
     MARGIN_X,
-    y + 26
+    y + 26,
+    CONTENT_W,
+    (s) => `500 ${s}px ${FONT_BODY}`,
+    13,
+    10
   )
   y += 52
 
@@ -1199,14 +1387,15 @@ function renderPageThree(report: StudentAISynthesisReport, totalPages: number): 
   ctx.fillStyle = '#0B1324'
   ctx.fill()
   ctx.fillStyle = '#FFFFFF'
-  ctx.font = `700 12px ${FONT_BODY}`
-  ctx.fillText('VALUATION CRITERION', MARGIN_X + 18, y + 12)
-  ctx.fillText('OBSERVED METRIC', MARGIN_X + 340, y + 12)
-  ctx.fillText('IMPACT', MARGIN_X + 585, y + 12)
-  ctx.fillText('RUBRIC RATIONALE', MARGIN_X + 735, y + 12)
+  ctx.font = `700 11.5px ${FONT_BODY}`
+  ctx.fillText('DATA SECTION', MARGIN_X + 18, y + 12)
+  ctx.fillText('WEIGHT', MARGIN_X + 278, y + 12)
+  ctx.fillText('SCORE / 10', MARGIN_X + 362, y + 12)
+  ctx.fillText('WEIGHTED PTS', MARGIN_X + 462, y + 12)
+  ctx.fillText('UPLOADED EVIDENCE & CALCULATION BASIS', MARGIN_X + 585, y + 12)
   y += 42
 
-  band.factors.forEach((f, idx) => {
+  band.weightBreakdown.forEach((wb, idx) => {
     drawRoundedRect(ctx, MARGIN_X, y, CONTENT_W, 46, 10)
     ctx.fillStyle = idx % 2 === 0 ? 'rgba(248, 250, 252, 0.95)' : 'rgba(255, 255, 255, 0.95)'
     ctx.fill()
@@ -1215,32 +1404,49 @@ function renderPageThree(report: StudentAISynthesisReport, totalPages: number): 
     ctx.stroke()
 
     ctx.fillStyle = '#0F172A'
-    ctx.font = `700 13.5px ${FONT_BODY}`
-    ctx.fillText(f.criterion, MARGIN_X + 18, y + 14)
+    drawFittedText(
+      ctx,
+      wb.label,
+      MARGIN_X + 18,
+      y + 14,
+      248,
+      (s) => `700 ${s}px ${FONT_BODY}`,
+      13,
+      10
+    )
+
+    ctx.fillStyle = '#0284C7'
+    ctx.font = `700 12.5px ${FONT_MONO}`
+    ctx.fillText(`${wb.normalizedWeightPct.toFixed(0)}%`, MARGIN_X + 278, y + 14)
 
     ctx.fillStyle = '#334155'
     ctx.font = `600 12.5px ${FONT_MONO}`
-    ctx.fillText(f.observed, MARGIN_X + 340, y + 14)
+    ctx.fillText(`${wb.sectionScoreOutOf10.toFixed(1)} / 10`, MARGIN_X + 362, y + 14)
 
-    ctx.fillStyle = f.impact.startsWith('-') ? '#B45309' : '#059669'
-    ctx.font = `700 13.5px ${FONT_MONO}`
-    ctx.fillText(f.impact, MARGIN_X + 585, y + 14)
+    ctx.fillStyle = '#059669'
+    ctx.font = `700 13px ${FONT_MONO}`
+    ctx.fillText(`+${wb.weightedPoints.toFixed(2)}`, MARGIN_X + 462, y + 14)
 
     ctx.fillStyle = '#475569'
-    ctx.font = `500 11.5px ${FONT_BODY}`
-    const noteLines = wrapText(ctx, f.assessment, 330).slice(0, 2)
-    drawLines(ctx, noteLines, MARGIN_X + 735, y + 8, 15)
+    ctx.font = `500 11px ${FONT_BODY}`
+    const evLines = wrapText(ctx, wb.rawEvidenceDetail, 490).slice(0, 2)
+    drawLines(ctx, evLines, MARGIN_X + 585, y + 8, 15)
 
     y += 50
   })
 
+  const eqLine =
+    band.weightBreakdown
+      .map((w) => `(${w.sectionScoreOutOf10.toFixed(1)}×${w.normalizedWeightPct.toFixed(0)}%)`)
+      .join(' + ') +
+    (band.rigorAdjustment !== 0 ? ` ${band.rigorAdjustment.toFixed(2)} adj` : '') +
+    ` = ${band.aiSuggestedBand.toFixed(1)}/10`
   const gateText =
-    band.hardGatesTriggered.length > 0
-      ? `Strict Ceiling Gates Applied: ${band.hardGatesTriggered.join(' • ')}`
-      : 'Ceiling Gates: All minimum rigor gates satisfied.'
-  ctx.font = `500 13px ${FONT_BODY}`
+    `Formula (${band.weightSourceLabel}): ${eqLine}` +
+    (band.hardGatesTriggered.length > 0 ? `  •  Notes: ${band.hardGatesTriggered.join(' • ')}` : '')
+  ctx.font = `500 12.5px ${FONT_BODY}`
   const gateLines = wrapText(ctx, gateText, CONTENT_W - 44).slice(0, 3)
-  const gateBoxH = 60 + gateLines.length * 19
+  const gateBoxH = 58 + gateLines.length * 18
 
   drawRoundedRect(ctx, MARGIN_X, y + 4, CONTENT_W, gateBoxH, 14)
   ctx.fillStyle = 'rgba(255, 251, 235, 0.94)'
@@ -1250,19 +1456,23 @@ function renderPageThree(report: StudentAISynthesisReport, totalPages: number): 
   ctx.stroke()
 
   ctx.fillStyle = '#92400E'
-  ctx.font = `700 13.5px ${FONT_BODY}`
-  ctx.fillText(
-    `AI Suggested Strict Band: ${band.aiSuggestedBand.toFixed(1)} / 10.0   •   Final Teacher Band: ${
+  drawFittedText(
+    ctx,
+    `Calculated Weighted Band: ${band.aiSuggestedBand.toFixed(1)} / 10.0   •   Final Teacher Band: ${
       band.teacherCertified && band.teacherFinalBand !== null
         ? `${band.teacherFinalBand.toFixed(1)} / 10.0 (Certified)`
         : 'Pending Teacher Certification'
     }`,
     MARGIN_X + 18,
-    y + 18
+    y + 16,
+    CONTENT_W - 36,
+    (s) => `700 ${s}px ${FONT_BODY}`,
+    13.5,
+    10.5
   )
   ctx.fillStyle = '#78350F'
-  ctx.font = `500 13px ${FONT_BODY}`
-  drawLines(ctx, gateLines, MARGIN_X + 18, y + 42, 19)
+  ctx.font = `500 12.5px ${FONT_BODY}`
+  drawLines(ctx, gateLines, MARGIN_X + 18, y + 40, 18)
 
   y += gateBoxH + 22
 
@@ -1676,6 +1886,24 @@ function renderPageFourCertificate(
   ctx.lineWidth = 1.5
   ctx.stroke()
 
+  // Radial Gold Degree Filigree Ticks + Inner Orbit
+  for (let t = 0; t < 36; t++) {
+    const ta = (t * Math.PI * 2) / 36
+    ctx.beginPath()
+    ctx.moveTo(Math.cos(ta) * 103, Math.sin(ta) * 103)
+    ctx.lineTo(Math.cos(ta) * 109, Math.sin(ta) * 109)
+    ctx.strokeStyle = t % 3 === 0 ? 'rgba(252, 211, 77, 0.55)' : 'rgba(252, 211, 77, 0.22)'
+    ctx.lineWidth = t % 3 === 0 ? 1.5 : 1
+    ctx.stroke()
+  }
+  ctx.beginPath()
+  ctx.arc(0, 0, 95, 0, Math.PI * 2)
+  ctx.setLineDash([3, 5])
+  ctx.strokeStyle = 'rgba(252, 211, 77, 0.35)'
+  ctx.lineWidth = 1
+  ctx.stroke()
+  ctx.setLineDash([])
+
   ctx.fillStyle = '#FCD34D'
   ctx.font = `700 11px ${FONT_BODY}`
   ctx.fillText(band.teacherCertified ? 'FINAL CERTIFIED BAND' : 'AI BENCHMARK BAND', 0, -50)
@@ -1698,6 +1926,9 @@ function renderPageFourCertificate(
     11,
     9.5
   )
+  ctx.fillStyle = '#FCD34D'
+  ctx.font = `700 10px ${FONT_BODY}`
+  ctx.fillText('★  ★  ★', 0, 74)
   ctx.restore()
 
   // Tier Classification Crest Ribbon
@@ -1762,9 +1993,17 @@ function renderPageFourCertificate(
 
   // Lower Third Institutional Competency & Formal Attestation Strip (Balances Lower Certificate Proportion)
   const sigY = fy + fh - 196
-  const attY = remY + remBoxH + 34
-  if (attY + 48 < sigY) {
+  const attY = remY + remBoxH + 28
+  if (attY + 62 < sigY) {
     const topDomain = [...report.domains].sort((a, b) => b.score - a.score)[0]
+    const pillW = Math.min(plaqueW, 820)
+    drawRoundedRect(ctx, cx - pillW / 2, attY - 6, pillW, 30, 15)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(184, 134, 11, 0.35)'
+    ctx.lineWidth = 1.1
+    ctx.stroke()
+
     ctx.fillStyle = '#475569'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
@@ -1772,8 +2011,8 @@ function renderPageFourCertificate(
       ctx,
       `VERIFIED HIGHLIGHTS:   Top Competency: ${topDomain?.label || 'Daily Living'} (${topDomain?.score ?? 90}%)   |   Attempted Quests: ${pSum.attemptedCount}/${pSum.totalGames}   |   Practice Time: ${report.student.totalMinutes} mins`,
       cx,
-      attY,
-      plaqueW,
+      attY + 2,
+      pillW - 36,
       (s) => `600 ${s}px ${FONT_BODY}`,
       12,
       9.5
@@ -1783,7 +2022,7 @@ function renderPageFourCertificate(
     ctx.fillText(
       'Given under the academic standards of SkillSpark Developmental Assessment & verified with institutional seal.',
       cx,
-      attY + 26
+      attY + 34
     )
   }
 

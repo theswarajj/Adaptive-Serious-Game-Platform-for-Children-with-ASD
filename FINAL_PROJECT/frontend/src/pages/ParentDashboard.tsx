@@ -101,6 +101,7 @@ export default function ParentDashboard() {
     teacherName: globalTeacherName,
     updateAccountProfile,
     updateInstitutionInfo,
+    addUploadedStudentRecord,
   } = useAuthStore()
   const calmMode = useSensoryStore((s) => s.calmMode)
   const navigate = useNavigate()
@@ -420,8 +421,19 @@ export default function ParentDashboard() {
     if (!obsForm.home_notes.trim() || !selectedChild) return
     try {
       await apiAddParentObservation({ student_id: selectedChild.id, ...obsForm })
+      addUploadedStudentRecord(selectedChild.id, {
+        id: `obs-p-${Date.now()}`,
+        studentId: selectedChild.id,
+        source: 'Parent',
+        date: new Date().toISOString().slice(0, 10),
+        routine_transitions: obsForm.routine_transitions,
+        communication_attempts: obsForm.communication_attempts,
+        sensory_sensitivity: obsForm.sensory_sensitivity,
+        regulation_strategies: obsForm.regulation_strategies,
+        home_notes: obsForm.home_notes.trim(),
+      })
       playSuccessChime()
-      setObsSavedMessage('Home observation saved and shared with the teacher.')
+      setObsSavedMessage('Home observation saved, shared with the teacher & included in Band calculation.')
       setObsForm({
         routine_transitions: 4,
         communication_attempts: 5,
@@ -440,8 +452,18 @@ export default function ParentDashboard() {
     if (!selectedChild) return
     try {
       await apiAddParentFeedback({ student_id: selectedChild.id, ...feedbackForm })
+      addUploadedStudentRecord(selectedChild.id, {
+        id: `fb-p-${Date.now()}`,
+        studentId: selectedChild.id,
+        source: 'Parent Feedback',
+        date: new Date().toISOString().slice(0, 10),
+        enjoyment_rating: feedbackForm.enjoyment_rating,
+        frustration_level: feedbackForm.frustration_level,
+        assistance_needed: feedbackForm.assistance_needed,
+        comments: feedbackForm.comments,
+      })
       playSuccessChime()
-      setFeedbackSavedMessage('Game feedback recorded.')
+      setFeedbackSavedMessage('Game feedback recorded & factored into weighted Band metrics.')
       setFeedbackForm({
         game_id: 'talk-and-build',
         enjoyment_rating: 5,
@@ -1496,6 +1518,21 @@ export default function ParentDashboard() {
                         session_history: reportData.session_history || child.session_history,
                       }}
                       assignments={child.assignments}
+                      observations={[
+                        ...(reportData.teacher_observations_summary || []),
+                        ...(reportData.parent_observations_summary || []),
+                      ]}
+                      teacherObservations={
+                        reportData.teacher_observations_summary ||
+                        child.teacher_observations ||
+                        []
+                      }
+                      parentObservations={
+                        reportData.parent_observations_summary ||
+                        child.parent_observations ||
+                        []
+                      }
+                      parentFeedback={child.parent_feedback || []}
                       behavioralInsights={behavioralInsights}
                       attentionStatus={attentionStatus}
                       portalSource="Parent Portal"
@@ -1507,70 +1544,125 @@ export default function ParentDashboard() {
                       onPrintView={() => window.print()}
                     />
 
-                    <div className="glass-surface-elevated p-7 sm:p-10 space-y-7">
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5">
-                      <div>
-                        <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-                          {schoolNameDisplay} • Individual Progress Summary
-                        </span>
-                        <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900 mt-1">
-                          {reportData.title}
-                        </h2>
-                        <p className="text-xs text-slate-400">
-                          Generated {reportData.generated_at} • Class Teacher: <strong className="text-slate-600">{teacherCustomName}</strong>
-                        </p>
-                      </div>
-                      <GlassButton3D variant="blue" onClick={() => window.print()} className="px-4 py-2 text-xs no-print">
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>Print / PDF</span>
-                      </GlassButton3D>
-                    </div>
-
-                    <div className="p-4 rounded-2xl bg-slate-50 grid grid-cols-2 md:grid-cols-3 gap-4 text-xs">
-                      <div>
-                        <span className="font-bold text-slate-400 block">NAME</span>
-                        <span className="font-bold text-slate-800">{childDisplayName}</span>
-                      </div>
-                      <div>
-                        <span className="font-bold text-slate-400 block">SCHOOL / INSTITUTION</span>
-                        <span className="font-bold text-slate-800">{schoolNameDisplay}</span>
-                      </div>
-                      <div>
-                        <span className="font-bold text-slate-400 block">TEACHER</span>
-                        <span className="font-bold text-slate-800">{teacherCustomName}</span>
-                      </div>
-                      <div>
-                        <span className="font-bold text-slate-400 block">ID</span>
-                        <span className="font-mono font-bold text-slate-800">{reportData.student?.student_id}</span>
-                      </div>
-                      <div>
-                        <span className="font-bold text-slate-400 block">CLASSROOM</span>
-                        <span className="font-bold text-slate-800">{reportData.student?.class}</span>
-                      </div>
-                      <div>
-                        <span className="font-bold text-slate-400 block">PRACTICE TIME</span>
-                        <span className="font-bold text-slate-800 tabular-nums">{reportData.student?.total_minutes} mins</span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                      {Object.entries(reportData.radar_profile || {}).map(([dom, score]: any) => (
-                        <div key={dom} className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100">
-                          <div className="flex justify-between text-xs font-bold mb-1.5">
-                            <span className="text-slate-700">{dom}</span>
-                            <span className="text-[#1CB0F6] tabular-nums">{score}%</span>
+                    <div className="glass-surface-elevated p-6 sm:p-8 space-y-7 relative overflow-hidden">
+                      <div className="h-1 bg-gradient-to-r from-[#1CB0F6] via-indigo-500 to-emerald-500 -mx-6 -mt-6 sm:-mx-8 sm:-mt-8 mb-6" />
+                      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
+                        <div className="flex items-center gap-4 min-w-0">
+                          <div className="p-0.5 rounded-2xl bg-gradient-to-br from-[#1CB0F6] to-indigo-500 shrink-0 shadow-sm">
+                            <UserAvatar avatar={childAvatar} name={childDisplayName} size="md" />
                           </div>
-                          <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
-                            <div className="h-full bg-[#1CB0F6] rounded-full" style={{ width: `${score}%` }} />
+                          <div className="min-w-0">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                              <Star className="w-3 h-3 text-amber-500" />
+                              <span>{schoolNameDisplay} • Family Summary Sheet</span>
+                            </span>
+                            <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl text-slate-900 mt-1 truncate">
+                              {reportData.title}
+                            </h2>
+                            <p className="text-xs text-slate-500">
+                              Generated {reportData.generated_at} • Class Teacher:{' '}
+                              <strong className="text-slate-700">{teacherCustomName}</strong>
+                            </p>
                           </div>
                         </div>
-                      ))}
-                    </div>
+                        <GlassButton3D variant="blue" onClick={() => window.print()} className="px-4 py-2 text-xs no-print shrink-0">
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Print / PDF</span>
+                        </GlassButton3D>
+                      </div>
 
-                    <div className="p-4 rounded-2xl bg-slate-100/80 text-slate-500 text-xs italic text-center">
-                      {reportData.disclaimer}
+                      <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-50 to-white border border-slate-200/80 grid grid-cols-2 md:grid-cols-3 gap-4 text-xs">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Student Name</span>
+                          <span className="font-bold text-slate-900">{childDisplayName}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">School / Institution</span>
+                          <span className="font-bold text-slate-900">{schoolNameDisplay}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Class Teacher</span>
+                          <span className="font-bold text-slate-900">{teacherCustomName}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Student ID</span>
+                          <span className="font-mono font-bold text-slate-900">{reportData.student?.student_id}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Classroom</span>
+                          <span className="font-bold text-slate-900">{reportData.student?.class}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Practice Time</span>
+                          <span className="font-bold text-emerald-700 tabular-nums">{reportData.student?.total_minutes} mins</span>
+                        </div>
+                      </div>
+
+                      {/* 6-Axis Radar Chart + Tiered Domain Mastery Breakdown */}
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+                        <div className="lg:col-span-5 p-4 rounded-2xl bg-gradient-to-b from-slate-50 to-white border border-slate-200/80 shadow-sm">
+                          <div className="flex items-center justify-between px-2 mb-1">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                              6-Axis Skill Balance
+                            </span>
+                            <span className="text-[10px] font-mono font-bold text-[#1CB0F6] bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200/70">
+                              Family View
+                            </span>
+                          </div>
+                          <SkillRadarChart
+                            data={Object.entries(reportData.radar_profile || {}).map(([dom, sc]: any) => ({
+                              label: dom,
+                              value: Number(sc) || 0,
+                            }))}
+                            accentHex="#1CB0F6"
+                            height={240}
+                          />
+                        </div>
+
+                        <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {Object.entries(reportData.radar_profile || {}).map(([dom, rawScore]: any) => {
+                            const score = Math.max(0, Math.min(100, Number(rawScore) || 0))
+                            const isStrong = score >= 75
+                            const isDeveloping = score >= 50 && score < 75
+                            const tierText = isStrong ? 'Strength' : isDeveloping ? 'Developing' : 'Priority Focus'
+                            const accentHex = isStrong ? '#58CC02' : isDeveloping ? '#1CB0F6' : '#FF9600'
+                            return (
+                              <div key={dom} className="p-3.5 bg-white rounded-2xl border border-slate-200/80 shadow-sm space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-bold text-slate-800 truncate">{dom}</span>
+                                  <span className="font-mono font-bold text-sm tabular-nums" style={{ color: accentHex }}>
+                                    {score}%
+                                  </span>
+                                </div>
+                                <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full transition-all duration-500"
+                                    style={{ width: `${score}%`, backgroundColor: accentHex }}
+                                  />
+                                </div>
+                                <div className="flex justify-end">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      isStrong
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : isDeveloping
+                                        ? 'bg-sky-50 text-sky-700'
+                                        : 'bg-amber-50 text-amber-700'
+                                    }`}
+                                  >
+                                    {tierText}
+                                  </span>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 text-slate-500 text-xs italic text-center">
+                        {reportData.disclaimer}
+                      </div>
                     </div>
-                  </div>
                 </div>
                 )}
               </motion.div>

@@ -1,4 +1,5 @@
 import { GAME_CATALOGUE, LEVEL_INFO, getGameById } from '../data/games'
+import { DEFAULT_BAND_WEIGHTS, type BandSectionWeights } from '../store/authStore'
 
 export type DownloadPortalSource = 'Parent Portal' | 'Teacher Educator Console'
 
@@ -72,6 +73,25 @@ export interface StrictValuationFactor {
   assessment: string
 }
 
+export type BandWeightKey =
+  | 'gamesScore'
+  | 'domainProfile'
+  | 'teacherObs'
+  | 'parentObs'
+  | 'practiceVolume'
+
+export interface BandWeightBreakdownItem {
+  key: BandWeightKey
+  label: string
+  dataSourceSummary: string
+  rawEvidenceDetail: string
+  rawWeightInput: number
+  normalizedWeightPct: number
+  sectionScoreOutOf10: number
+  weightedPoints: number
+  calculationFormula: string
+}
+
 export interface BandEvaluationSummary {
   aiSuggestedBand: number // out of 10.0
   teacherFinalBand: number | null // out of 10.0 once issued
@@ -84,6 +104,11 @@ export interface BandEvaluationSummary {
   schoolName: string
   certifiedAt: string
   rubricSummary: string
+  weightSourceLabel: string
+  appliedWeights: BandSectionWeights
+  weightedBaseBand: number
+  rigorAdjustment: number
+  weightBreakdown: BandWeightBreakdownItem[]
   hardGatesTriggered: string[]
   factors: StrictValuationFactor[]
 }
@@ -388,157 +413,344 @@ export function computeStrictAIBandEvaluation(params: {
   sessionsCount: number
   totalMinutes: number
   attentionStatus?: string
+  teacherObservations?: any[]
+  parentObservations?: any[]
+  parentFeedback?: any[]
+  observations?: any[]
+  latestTeacherNote?: any
+  behavioralInsights?: { strengths?: string[]; growth_areas?: string[]; confidence_score?: number } | null
+  weights?: BandSectionWeights | null
+  weightSourceLabel?: string
 }): {
   aiSuggestedBand: number
   aiTierLabel: string
   rubricSummary: string
+  weightSourceLabel: string
+  appliedWeights: BandSectionWeights
+  weightedBaseBand: number
+  rigorAdjustment: number
+  weightBreakdown: BandWeightBreakdownItem[]
   hardGatesTriggered: string[]
   factors: StrictValuationFactor[]
 } {
-  const { domains, activities, gameMarks, platformMarksSummary, sessionsCount, totalMinutes, attentionStatus } =
-    params
+  const {
+    domains,
+    gameMarks,
+    platformMarksSummary,
+    sessionsCount,
+    totalMinutes,
+    attentionStatus,
+    teacherObservations = [],
+    parentObservations = [],
+    parentFeedback = [],
+    observations = [],
+    latestTeacherNote,
+    behavioralInsights,
+    weights,
+    weightSourceLabel = 'Classroom Default Matrix',
+  } = params
 
-  // 1. Non-linear weighted developmental mean (core ASD domains 1.25x)
-  const coreKeys = new Set(['attention_focus', 'speech_communication', 'social_interaction'])
-  let weightedSum = 0
-  let weightTotal = 0
-  for (const d of domains) {
-    const w = coreKeys.has(d.key) ? 1.25 : 1.0
-    weightedSum += d.score * w
-    weightTotal += w
+  const rawW: BandSectionWeights = {
+    gamesScoreWeight: Math.max(0, Number(weights?.gamesScoreWeight ?? DEFAULT_BAND_WEIGHTS.gamesScoreWeight)),
+    domainProfileWeight: Math.max(0, Number(weights?.domainProfileWeight ?? DEFAULT_BAND_WEIGHTS.domainProfileWeight)),
+    teacherObsWeight: Math.max(0, Number(weights?.teacherObsWeight ?? DEFAULT_BAND_WEIGHTS.teacherObsWeight)),
+    parentObsWeight: Math.max(0, Number(weights?.parentObsWeight ?? DEFAULT_BAND_WEIGHTS.parentObsWeight)),
+    practiceVolumeWeight: Math.max(0, Number(weights?.practiceVolumeWeight ?? DEFAULT_BAND_WEIGHTS.practiceVolumeWeight)),
   }
-  const weightedPct = weightTotal > 0 ? weightedSum / weightTotal : 65
-  const nonLinearDomainBase = Math.pow(weightedPct / 100, 1.18) * 10
+  const weightSumRaw =
+    rawW.gamesScoreWeight +
+    rawW.domainProfileWeight +
+    rawW.teacherObsWeight +
+    rawW.parentObsWeight +
+    rawW.practiceVolumeWeight
+  const activeW = weightSumRaw > 0 ? rawW : { ...DEFAULT_BAND_WEIGHTS }
+  const denom =
+    activeW.gamesScoreWeight +
+    activeW.domainProfileWeight +
+    activeW.teacherObsWeight +
+    activeW.parentObsWeight +
+    activeW.practiceVolumeWeight
 
-  // 2. Weakest-link balance & spread penalty
-  const scores = domains.map((d) => d.score)
-  const minPct = scores.length > 0 ? Math.min(...scores) : 50
-  const maxPct = scores.length > 0 ? Math.max(...scores) : 75
-  const spread = maxPct - minPct
-  const spreadPenalty = spread > 15 ? Math.min(0.85, (spread - 15) * 0.025) : 0
-
-  // 3. All-15-Game Difficulty-Adjusted Mark Blend (prevents single-game inflation)
-  // Expect platform coverage + attempted quality out of 10
+  // ── Section 1: 15-Game Curriculum Marks (/10) ──────────────────────────
   const fullCoverageOutOf10 = platformMarksSummary.platformAverageOutOf10
   const attemptedAvg = platformMarksSummary.attemptedAverageOutOf10
-  const gameCoverageDelta =
-    platformMarksSummary.attemptedCount > 0
-      ? (fullCoverageOutOf10 * 0.55 + attemptedAvg * 0.45 - 6.5) * 0.42
-      : -1.6
-
-  // 4. Difficulty mastery rigor across assigned sequence
-  const totalAssigned = Math.max(1, activities.length)
   const mastered = gameMarks.filter((g) => g.status === 'Mastered')
-  const masteryRatio = mastered.length / Math.max(totalAssigned, 5)
   const hardCount = mastered.filter((m) =>
     ['hard', 'sentence', 'control'].includes(m.difficulty.toLowerCase())
   ).length
   const medCount = mastered.filter((m) =>
     ['medium', 'phrase', 'follow'].includes(m.difficulty.toLowerCase())
   ).length
+  const difficultyLift = Math.min(0.45, hardCount * 0.14 + medCount * 0.06)
+  const gamesScoreOutOf10 = Number(
+    Math.max(
+      1.0,
+      Math.min(
+        10.0,
+        platformMarksSummary.attemptedCount > 0
+          ? attemptedAvg * 0.55 + fullCoverageOutOf10 * 0.45 + difficultyLift
+          : 2.0
+      )
+    ).toFixed(2)
+  )
 
-  // 5. Volume & stamina gate (20 sessions & 110 mins benchmark)
-  const sessionRatio = Math.min(1, Math.sqrt(Math.max(0, sessionsCount) / 20))
-  const minuteRatio = Math.min(1, Math.sqrt(Math.max(0, totalMinutes) / 110))
-  const staminaIndex = (sessionRatio + minuteRatio) / 2
-  const staminaAdjustment = staminaIndex >= 0.85 ? (staminaIndex - 0.85) * 1.1 : -((0.85 - staminaIndex) * 1.1)
+  // ── Section 2: 6-Domain Developmental Profile (/10) ────────────────────
+  const coreKeys = new Set(['attention_focus', 'speech_communication', 'social_interaction'])
+  let domWeightedSum = 0
+  let domWeightTotal = 0
+  for (const d of domains) {
+    const w = coreKeys.has(d.key) ? 1.25 : 1.0
+    domWeightedSum += d.score * w
+    domWeightTotal += w
+  }
+  const weightedPct = domWeightTotal > 0 ? domWeightedSum / domWeightTotal : 65
+  const domainScoresList = domains.map((d) => d.score)
+  const minPct = domainScoresList.length > 0 ? Math.min(...domainScoresList) : 50
+  const maxPct = domainScoresList.length > 0 ? Math.max(...domainScoresList) : 75
+  const spread = maxPct - minPct
+  const spreadPenalty = spread > 18 ? Math.min(0.65, (spread - 18) * 0.022) : 0
+  const confidenceLift =
+    behavioralInsights?.confidence_score && behavioralInsights.confidence_score >= 0.85 ? 0.25 : 0
+  const domainProfileScoreOutOf10 = Number(
+    Math.max(1.0, Math.min(10.0, Math.pow(weightedPct / 100, 1.06) * 10 - spreadPenalty + confidenceLift)).toFixed(2)
+  )
 
-  // 6. Behavioral attention penalty
-  const attentionPenalty =
-    attentionStatus === 're_engage_needed'
-      ? -1.1
-      : attentionStatus === 'mild_drift'
-      ? -0.5
-      : 0
-
-  let computed = nonLinearDomainBase - spreadPenalty + gameCoverageDelta + staminaAdjustment + attentionPenalty
-
-  // Strict Ceiling Gates
-  const hardGatesTriggered: string[] = []
-  const applyCap = (cap: number, reason: string) => {
-    if (computed > cap) {
-      computed = cap
-      hardGatesTriggered.push(`${reason} (capped at ${cap.toFixed(1)}/10)`)
+  // ── Section 3: Classroom Educator Observations & Ratings (/10) ─────────
+  const combinedTeacherLogs: any[] = [...teacherObservations]
+  observations.forEach((o: any) => {
+    const isParent = o?.source === 'Parent' || o?.source === 'Parent Feedback' || Boolean(o?.home_notes)
+    if (!isParent && (o?.notes || o?.attention_rating || o?.emotional_regulation)) {
+      combinedTeacherLogs.push(o)
+    }
+  })
+  if (latestTeacherNote && (latestTeacherNote.notes || typeof latestTeacherNote === 'string')) {
+    const noteText = latestTeacherNote.notes || String(latestTeacherNote)
+    if (!combinedTeacherLogs.some((t) => t.notes === noteText)) {
+      combinedTeacherLogs.push({ notes: noteText, date: latestTeacherNote.date || 'Recent' })
     }
   }
 
-  if (minPct < 45) applyCap(5.2, `Weakest domain ${minPct}% < 45% threshold`)
-  else if (minPct < 55) applyCap(6.3, `Weakest domain ${minPct}% < 55% threshold`)
-  else if (minPct < 65) applyCap(7.3, `Weakest domain ${minPct}% < 65% threshold`)
-  else if (minPct < 75) applyCap(8.3, `Weakest domain ${minPct}% < 75% threshold`)
+  const teacherRatingValues: number[] = []
+  combinedTeacherLogs.forEach((t) => {
+    ;[t.attention_rating, t.emotional_regulation, t.peer_interaction, t.motor_skills].forEach((val) => {
+      const num = Number(val)
+      if (!Number.isNaN(num) && num >= 1 && num <= 5) teacherRatingValues.push(num)
+    })
+  })
+  const avgTeacherRating =
+    teacherRatingValues.length > 0
+      ? teacherRatingValues.reduce((a, b) => a + b, 0) / teacherRatingValues.length
+      : null
+  const teacherScoreOutOf10 = Number(
+    Math.max(
+      1.0,
+      Math.min(
+        10.0,
+        avgTeacherRating !== null
+          ? (avgTeacherRating / 5) * 9.4 + Math.min(0.6, combinedTeacherLogs.length * 0.15)
+          : combinedTeacherLogs.length > 0
+          ? 7.0 + Math.min(0.9, combinedTeacherLogs.length * 0.25)
+          : 6.0
+      )
+    ).toFixed(2)
+  )
 
-  if (mastered.length < 3) {
-    applyCap(5.8, `Only ${mastered.length}/15 platform games mastered`)
-  } else if (mastered.length < 6) {
-    applyCap(6.9, `Under 40% of platform games mastered (${mastered.length}/15)`)
-  } else if (mastered.length < 10) {
-    applyCap(7.9, `Under 67% of platform games mastered (${mastered.length}/15)`)
-  }
+  // ── Section 4: Parent Home Observations & Game Feedback (/10) ──────────
+  const combinedParentLogs: any[] = [...parentObservations]
+  const combinedFeedbackLogs: any[] = [...parentFeedback]
+  observations.forEach((o: any) => {
+    if (o?.source === 'Parent' || o?.home_notes || o?.routine_transitions || o?.communication_attempts) {
+      if (!combinedParentLogs.some((p) => p.id && p.id === o.id)) combinedParentLogs.push(o)
+    }
+    if (o?.source === 'Parent Feedback' || o?.enjoyment_rating !== undefined) {
+      if (!combinedFeedbackLogs.some((f) => f.id && f.id === o.id)) combinedFeedbackLogs.push(o)
+    }
+  })
 
-  if (hardCount === 0 && medCount === 0) {
-    applyCap(7.0, 'No Medium or Hard difficulty quests mastered yet')
-  } else if (hardCount === 0) {
-    applyCap(8.2, 'No Hard-tier mastery completed above 8.2')
-  }
+  const parentScoresOut5: number[] = []
+  combinedParentLogs.forEach((p) => {
+    if (p.routine_transitions) parentScoresOut5.push(Math.max(1, Math.min(5, Number(p.routine_transitions))))
+    if (p.communication_attempts) parentScoresOut5.push(Math.max(1, Math.min(5, Number(p.communication_attempts))))
+    if (p.sensory_sensitivity) {
+      // Lower sensory distress = stronger regulation comfort (1->5, 5->1)
+      parentScoresOut5.push(Math.max(1, Math.min(5, 6 - Number(p.sensory_sensitivity))))
+    }
+  })
+  combinedFeedbackLogs.forEach((f) => {
+    if (f.enjoyment_rating) parentScoresOut5.push(Math.max(1, Math.min(5, Number(f.enjoyment_rating))))
+    if (f.assistance_needed) {
+      parentScoresOut5.push(Math.max(1, Math.min(5, 6 - Number(f.assistance_needed))))
+    }
+    if (f.frustration_level) {
+      parentScoresOut5.push(Math.max(1, Math.min(5, 6 - Number(f.frustration_level))))
+    }
+  })
 
-  if (!mastered.some((m) => m.level >= 4)) {
-    applyCap(8.0, 'Requires Level 4–5 social/life simulation mastery above 8.0')
-  }
+  const avgParentRating =
+    parentScoresOut5.length > 0
+      ? parentScoresOut5.reduce((a, b) => a + b, 0) / parentScoresOut5.length
+      : null
+  const parentEntriesTotal = combinedParentLogs.length + combinedFeedbackLogs.length
+  const parentScoreOutOf10 = Number(
+    Math.max(
+      1.0,
+      Math.min(
+        10.0,
+        avgParentRating !== null
+          ? (avgParentRating / 5) * 9.4 + Math.min(0.6, parentEntriesTotal * 0.2)
+          : parentEntriesTotal > 0
+          ? 7.2 + Math.min(0.8, parentEntriesTotal * 0.25)
+          : 6.2
+      )
+    ).toFixed(2)
+  )
 
-  const aiSuggestedBand = Number(Math.max(1.0, Math.min(9.8, computed)).toFixed(1))
-  const aiTierLabel = getBandTierLabel(aiSuggestedBand)
+  // ── Section 5: Session Practice Consistency, Minutes & Attention (/10) ─
+  const sessionRatio = Math.min(1, Math.sqrt(Math.max(0, sessionsCount) / 20))
+  const minuteRatio = Math.min(1, Math.sqrt(Math.max(0, totalMinutes) / 110))
+  const staminaIndex = (sessionRatio + minuteRatio) / 2
+  const attentionAdj =
+    attentionStatus === 're_engage_needed' ? -1.5 : attentionStatus === 'mild_drift' ? -0.7 : 0
+  const practiceScoreOutOf10 = Number(
+    Math.max(1.0, Math.min(10.0, staminaIndex * 9.5 + 0.4 + attentionAdj)).toFixed(2)
+  )
 
-  const factors: StrictValuationFactor[] = [
+  // ── Weighted Combination Table ──────────────────────────────────────────
+  const sectionSpecs: Array<{
+    key: BandWeightKey
+    label: string
+    rawWeight: number
+    scoreOutOf10: number
+    sourceSummary: string
+    evidenceDetail: string
+  }> = [
     {
-      criterion: 'Weighted Domain Index (Core 1.25x)',
-      observed: `${weightedPct.toFixed(1)}% weighted avg`,
-      impact: `${nonLinearDomainBase.toFixed(2)} / 10 base`,
-      assessment: 'Non-linear curve prioritizes Speech, Social, and Attention.',
+      key: 'gamesScore',
+      label: '15-Game Curriculum Marks',
+      rawWeight: activeW.gamesScoreWeight,
+      scoreOutOf10: gamesScoreOutOf10,
+      sourceSummary: 'Adaptive Quest Telemetry & 15-Game Marks',
+      evidenceDetail: `${platformMarksSummary.totalScore.toFixed(1)}/${platformMarksSummary.maxPossibleScore} marks (${mastered.length}/15 mastered, Attempted Avg ${attemptedAvg.toFixed(1)}/10)`,
     },
     {
-      criterion: 'All-15-Game Rigor & Coverage',
-      observed: `${platformMarksSummary.totalScore.toFixed(1)}/150 (${platformMarksSummary.masteredCount}/15 mastered)`,
-      impact: `${gameCoverageDelta >= 0 ? '+' : ''}${gameCoverageDelta.toFixed(2)} pts`,
-      assessment: `Attempted avg ${attemptedAvg.toFixed(1)}/10 scaled by difficulty & full-platform completion.`,
+      key: 'domainProfile',
+      label: '6-Domain Skill Profile',
+      rawWeight: activeW.domainProfileWeight,
+      scoreOutOf10: domainProfileScoreOutOf10,
+      sourceSummary: 'Motor, Focus, Emotion, Speech, Social & Living',
+      evidenceDetail: `${weightedPct.toFixed(1)}% core-weighted avg (Lowest ${minPct}%, Spread ${spread}%)`,
     },
     {
-      criterion: 'Weakest-Link Spread Penalty',
-      observed: `Min ${minPct}% • Spread ${spread}%`,
-      impact: spreadPenalty > 0 ? `-${spreadPenalty.toFixed(2)} pts` : '0.00 (Balanced)',
-      assessment: spread > 15 ? 'Uneven domain profile reduces overall readiness band.' : 'Consistent across skill areas.',
+      key: 'teacherObs',
+      label: 'Teacher Observations & Ratings',
+      rawWeight: activeW.teacherObsWeight,
+      scoreOutOf10: teacherScoreOutOf10,
+      sourceSummary: 'Classroom Educator Notes & Domain Scores',
+      evidenceDetail:
+        avgTeacherRating !== null
+          ? `${combinedTeacherLogs.length} classroom log(s) • Avg rating ${avgTeacherRating.toFixed(1)}/5`
+          : combinedTeacherLogs.length > 0
+          ? `${combinedTeacherLogs.length} educator narrative log(s) verified`
+          : 'No classroom ratings logged yet (baseline 6.0/10)',
     },
     {
-      criterion: 'Practice Volume & Stamina Gate',
-      observed: `${sessionsCount} rounds • ${Math.round(totalMinutes)} mins`,
-      impact: `${staminaAdjustment >= 0 ? '+' : ''}${staminaAdjustment.toFixed(2)} pts`,
-      assessment: 'Benchmarked against 20-session / 110-minute mastery stamina target.',
+      key: 'parentObs',
+      label: 'Parent Observations & Home Feedback',
+      rawWeight: activeW.parentObsWeight,
+      scoreOutOf10: parentScoreOutOf10,
+      sourceSummary: 'Home Routines, Communication & Game Feedback',
+      evidenceDetail:
+        avgParentRating !== null
+          ? `${combinedParentLogs.length} home log(s) + ${combinedFeedbackLogs.length} feedback • Avg ${avgParentRating.toFixed(1)}/5`
+          : parentEntriesTotal > 0
+          ? `${parentEntriesTotal} parent narrative update(s) logged`
+          : 'No parent uploads logged yet (baseline 6.2/10)',
     },
     {
-      criterion: 'Attention & Regulation Discipline',
-      observed:
+      key: 'practiceVolume',
+      label: 'Practice Consistency & Focus',
+      rawWeight: activeW.practiceVolumeWeight,
+      scoreOutOf10: practiceScoreOutOf10,
+      sourceSummary: 'Rounds Played, Minutes & Attention State',
+      evidenceDetail: `${sessionsCount} rounds • ${Math.round(totalMinutes)} mins • ${
         attentionStatus === 're_engage_needed'
           ? 'Re-engage Needed'
           : attentionStatus === 'mild_drift'
           ? 'Mild Drift'
-          : 'Steady Engaged',
-      impact: attentionPenalty < 0 ? `${attentionPenalty.toFixed(2)} pts` : '0.00 (Steady)',
-      assessment: 'Focus stability across sessions preserves earned standing.',
+          : 'Steady Engaged'
+      }`,
     },
   ]
 
+  const weightBreakdown: BandWeightBreakdownItem[] = sectionSpecs.map((spec) => {
+    const share = denom > 0 ? spec.rawWeight / denom : 0.2
+    const normPct = Number((share * 100).toFixed(1))
+    const weightedPoints = Number((spec.scoreOutOf10 * share).toFixed(2))
+    return {
+      key: spec.key,
+      label: spec.label,
+      dataSourceSummary: spec.sourceSummary,
+      rawEvidenceDetail: spec.evidenceDetail,
+      rawWeightInput: spec.rawWeight,
+      normalizedWeightPct: normPct,
+      sectionScoreOutOf10: spec.scoreOutOf10,
+      weightedPoints,
+      calculationFormula: `${spec.scoreOutOf10.toFixed(1)} × ${normPct.toFixed(0)}% = +${weightedPoints.toFixed(2)}`,
+    }
+  })
+
+  const weightedBaseBand = Number(
+    weightBreakdown.reduce((acc, item) => acc + item.weightedPoints, 0).toFixed(2)
+  )
+
+  // Transparent Clinical Rigor Advisories & Gentle Guardrails
+  const hardGatesTriggered: string[] = []
+  let rigorAdjustment = 0
+  if (minPct < 45) {
+    hardGatesTriggered.push(`Weakest skill domain ${minPct}% < 45% threshold (-0.30 balance guardrail)`)
+    rigorAdjustment -= 0.3
+  } else if (minPct < 60) {
+    hardGatesTriggered.push(`Priority skill growth needed on lowest domain (${minPct}% < 60%)`)
+  }
+  if (mastered.length < 3) {
+    hardGatesTriggered.push(`Early curriculum coverage (${mastered.length}/15 mastered — -0.25 rigor guardrail)`)
+    rigorAdjustment -= 0.25
+  }
+  if (hardCount === 0 && medCount === 0) {
+    hardGatesTriggered.push('Advisory: No Medium/Hard quests mastered yet')
+  }
+  if (!mastered.some((m) => m.level >= 4)) {
+    hardGatesTriggered.push('Advisory: Level 4–5 real-world quests boost independence tier')
+  }
+
+  rigorAdjustment = Number(rigorAdjustment.toFixed(2))
+  const computed = weightedBaseBand + rigorAdjustment
+  const aiSuggestedBand = Number(Math.max(1.0, Math.min(9.8, computed)).toFixed(1))
+  const aiTierLabel = getBandTierLabel(aiSuggestedBand)
+
+  const factors: StrictValuationFactor[] = weightBreakdown.map((wb) => ({
+    criterion: `${wb.label} (${wb.normalizedWeightPct.toFixed(0)}%)`,
+    observed: `${wb.sectionScoreOutOf10.toFixed(1)} / 10`,
+    impact: `+${wb.weightedPoints.toFixed(2)} pts`,
+    assessment: wb.rawEvidenceDetail,
+  }))
+
   const rubricSummary =
-    `Evaluated via SkillSpark Strict Valuation: Domain base ${nonLinearDomainBase.toFixed(
-      2
-    )} + 15-game difficulty mark total ${platformMarksSummary.totalScore.toFixed(1)}/150` +
-    (hardGatesTriggered.length > 0
-      ? ` with ${hardGatesTriggered.length} strict ceiling gate(s)`
-      : ' (all rigor gates cleared)') +
-    ` -> AI Suggested Band ${aiSuggestedBand.toFixed(1)}/10.0.`
+    `Weighted Sum (${weightSourceLabel}): ` +
+    weightBreakdown.map((w) => `${w.label.split(' ')[0]} ${w.sectionScoreOutOf10.toFixed(1)}×${w.normalizedWeightPct.toFixed(0)}%`).join(' + ') +
+    ` = ${weightedBaseBand.toFixed(2)}` +
+    (rigorAdjustment !== 0 ? ` ${rigorAdjustment.toFixed(2)}` : '') +
+    ` -> Calculated Band ${aiSuggestedBand.toFixed(1)}/10.0.`
 
   return {
     aiSuggestedBand,
     aiTierLabel,
     rubricSummary,
+    weightSourceLabel,
+    appliedWeights: activeW,
+    weightedBaseBand,
+    rigorAdjustment,
+    weightBreakdown,
     hardGatesTriggered,
     factors,
   }
@@ -565,6 +777,11 @@ export function buildStudentAISynthesis(params: {
   sessionHistory?: any[]
   clientGamesCompleted?: Record<string, number>
   observations?: any[]
+  teacherObservations?: any[]
+  parentObservations?: any[]
+  parentFeedback?: any[]
+  weights?: BandSectionWeights | null
+  weightSourceLabel?: string
   behavioralInsights?: { strengths?: string[]; growth_areas?: string[]; confidence_score?: number } | null
   attentionStatus?: string
   portalSource: DownloadPortalSource
@@ -827,6 +1044,14 @@ export function buildStudentAISynthesis(params: {
     sessionsCount,
     totalMinutes,
     attentionStatus: params.attentionStatus,
+    teacherObservations: params.teacherObservations || stu.teacher_observations || [],
+    parentObservations: params.parentObservations || stu.parent_observations || [],
+    parentFeedback: params.parentFeedback || stu.parent_feedback || [],
+    observations: params.observations || [],
+    latestTeacherNote: stu.latest_teacher_note,
+    behavioralInsights: params.behavioralInsights,
+    weights: params.weights,
+    weightSourceLabel: params.weightSourceLabel,
   })
 
   const backendCert = stu.band_certificate
@@ -907,6 +1132,11 @@ export function buildStudentAISynthesis(params: {
       schoolName: effectiveSchoolName,
       certifiedAt,
       rubricSummary: strictEval.rubricSummary,
+      weightSourceLabel: strictEval.weightSourceLabel,
+      appliedWeights: strictEval.appliedWeights,
+      weightedBaseBand: strictEval.weightedBaseBand,
+      rigorAdjustment: strictEval.rigorAdjustment,
+      weightBreakdown: strictEval.weightBreakdown,
       hardGatesTriggered: strictEval.hardGatesTriggered,
       factors: strictEval.factors,
     },

@@ -1,10 +1,10 @@
 import { Link } from 'react-router-dom'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, lazy, Suspense } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ArrowLeft, LayoutGrid, Target, CheckCircle2, Wind } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useSensoryStore } from '../store/sensoryStore'
-import { getGameById } from '../data/games'
+import { getGameById, LEVEL_INFO } from '../data/games'
 import { apiGetStudentAssignments, apiGetStudentProfile } from '../api/client'
 import { SkeletonCard } from '../components/SkeletonLoader'
 import NutmegMascot from '../components/NutmegMascot'
@@ -14,10 +14,13 @@ import CalmBreatherModal from '../components/CalmBreatherModal'
 import { AmbientAuroraBg, FloatingPageDock } from '../components/PremiumMotion'
 import { playTapSound } from '../utils/soundFx'
 
+const Kid3DOrb = lazy(() => import('../components/Kid3DOrb'))
+
 export default function GameLibrary() {
   const [assignments, setAssignments] = useState<any[]>([])
   const [studentProfile, setStudentProfile] = useState<any>(null)
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'completed'>('all')
+  const [levelFilter, setLevelFilter] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(true)
   const [showBreather, setShowBreather] = useState(false)
   const { name, childId, role } = useAuthStore()
@@ -49,6 +52,8 @@ export default function GameLibrary() {
     assignments[0]
 
   const filteredAssignments = assignments.filter((asg) => {
+    const game = getGameById(asg.game_id)
+    if (levelFilter !== 'all' && game?.level !== levelFilter) return false
     if (filterStatus === 'completed') return asg.status === 'completed'
     if (filterStatus === 'active') return asg.id === activeAssignment?.id || asg.is_unlocked === 1
     return true
@@ -102,42 +107,100 @@ export default function GameLibrary() {
       </div>
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-7 relative z-10 space-y-6">
-        {/* Clean Header Banner */}
-        <div className="glass-surface-elevated p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h1 className="font-[var(--font-display)] font-bold text-2xl sm:text-3xl text-slate-900">
-              {isTeacher ? 'Quest Testing Library' : 'My Assigned Quests'}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1">
-              {isTeacher
-                ? 'Launch and test any game freely without sequence locks.'
-                : 'Activities curated step-by-step by your educator.'}
-            </p>
+        {/* Clean Header Banner + Level Chapter Strip */}
+        <div className="glass-surface-elevated p-6 sm:p-7 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="hidden sm:flex items-center justify-center shrink-0 -my-2">
+                <Suspense fallback={<span className="text-3xl">💎</span>}>
+                  <Kid3DOrb variant="gem" sizePx={70} ariaLabel="Interactive Quest Crystal" />
+                </Suspense>
+              </div>
+              <div>
+                <h1 className="font-[var(--font-display)] font-bold text-2xl sm:text-3xl text-slate-900">
+                  {isTeacher ? 'Quest Testing Library' : 'My Assigned Quests'}
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1">
+                  {isTeacher
+                    ? 'Launch and test any game freely without sequence locks.'
+                    : 'Activities curated step-by-step across 5 developmental units.'}
+                </p>
+              </div>
+            </div>
+
+            <div data-guide="library-filters" className="shrink-0">
+              <FloatingPageDock<'all' | 'active' | 'completed'>
+                layoutId="library-filter-dock"
+                activeId={filterStatus}
+                onChange={setFilterStatus}
+                items={[
+                  {
+                    id: 'all',
+                    label: `All (${assignments.length})`,
+                    icon: <LayoutGrid className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'active',
+                    label: `Ready (${assignments.filter((a) => a.is_unlocked === 1 && a.status !== 'completed').length})`,
+                    icon: <Target className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'completed',
+                    label: `Mastered (${assignments.filter((a) => a.status === 'completed').length})`,
+                    icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  },
+                ]}
+              />
+            </div>
           </div>
 
-          <div data-guide="library-filters" className="shrink-0">
-            <FloatingPageDock<'all' | 'active' | 'completed'>
-              layoutId="library-filter-dock"
-              activeId={filterStatus}
-              onChange={setFilterStatus}
-              items={[
-                {
-                  id: 'all',
-                  label: `All (${assignments.length})`,
-                  icon: <LayoutGrid className="w-3.5 h-3.5" />,
-                },
-                {
-                  id: 'active',
-                  label: `Ready (${assignments.filter((a) => a.is_unlocked === 1 && a.status !== 'completed').length})`,
-                  icon: <Target className="w-3.5 h-3.5" />,
-                },
-                {
-                  id: 'completed',
-                  label: `Mastered (${assignments.filter((a) => a.status === 'completed').length})`,
-                  icon: <CheckCircle2 className="w-3.5 h-3.5" />,
-                },
-              ]}
-            />
+          {/* 5-Level Chapter Filter Pills */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => {
+                playTapSound()
+                setLevelFilter('all')
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all cursor-pointer ${
+                levelFilter === 'all'
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                  : 'bg-white/80 text-slate-600 border-slate-200 hover:bg-white'
+              }`}
+            >
+              All 5 Units
+            </button>
+            {[1, 2, 3, 4, 5].map((lvl) => {
+              const info = LEVEL_INFO[lvl]
+              const inLevel = assignments.filter((a) => getGameById(a.game_id)?.level === lvl)
+              const doneInLevel = inLevel.filter((a) => a.status === 'completed').length
+              const active = levelFilter === lvl
+              return (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => {
+                    playTapSound()
+                    setLevelFilter(lvl)
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all cursor-pointer flex items-center gap-2 ${
+                    active
+                      ? 'text-white shadow-sm'
+                      : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-white'
+                  }`}
+                  style={active ? { backgroundColor: info?.color || '#1CB0F6', borderColor: info?.color || '#1CB0F6' } : undefined}
+                >
+                  <span>Unit {lvl}: {info?.name}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono ${
+                      active ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {doneInLevel}/{inLevel.length}
+                  </span>
+                </button>
+              )
+            })}
           </div>
         </div>
 
@@ -153,7 +216,7 @@ export default function GameLibrary() {
         ) : (
           <AnimatePresence mode="wait">
             <motion.div
-              key={filterStatus}
+              key={`${filterStatus}-${levelFilter}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
@@ -168,18 +231,24 @@ export default function GameLibrary() {
                 const isUnlocked = isTeacher || isCompleted || isCurrent || asg.is_unlocked === 1
 
                 return (
-                  <PremiumGameCard
+                  <motion.div
                     key={asg.id || idx}
-                    game={game}
-                    stepOrder={asg.sequence_order || idx + 1}
-                    difficulty={asg.difficulty}
-                    isCompleted={isCompleted}
-                    isCurrent={isCurrent}
-                    isUnlocked={isUnlocked}
-                    isTeacher={isTeacher}
-                    guideTag={isCurrent ? 'active-mission' : undefined}
-                    unlockAfterStep={asg.sequence_order ? asg.sequence_order - 1 : idx}
-                  />
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: Math.min(idx * 0.035, 0.24), duration: 0.25 }}
+                  >
+                    <PremiumGameCard
+                      game={game}
+                      stepOrder={asg.sequence_order || idx + 1}
+                      difficulty={asg.difficulty}
+                      isCompleted={isCompleted}
+                      isCurrent={isCurrent}
+                      isUnlocked={isUnlocked}
+                      isTeacher={isTeacher}
+                      guideTag={isCurrent ? 'active-mission' : undefined}
+                      unlockAfterStep={asg.sequence_order ? asg.sequence_order - 1 : idx}
+                    />
+                  </motion.div>
                 )
               })}
             </motion.div>

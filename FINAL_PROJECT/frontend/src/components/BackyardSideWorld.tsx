@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, lazy, Suspense } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   playBirdTweet,
@@ -6,6 +6,8 @@ import {
   playWindChime,
   playSquirrelNibble,
 } from '../utils/soundFx'
+
+const PetYard3DProp = lazy(() => import('./PetYard3DProp'))
 
 export type TreePerch = 'ground' | 'low' | 'hollow' | 'crown'
 
@@ -28,8 +30,6 @@ export default function BackyardSideWorld({
   const [swingBounce, setSwingBounce] = useState(false)
   const [birdOut, setBirdOut] = useState(false)
   const [shroomBounce, setShroomBounce] = useState(false)
-  const [balloonFloat, setBalloonFloat] = useState(false)
-  const [ballHop, setBallHop] = useState(false)
   const [leftNote, setLeftNote] = useState<string | null>(null)
   const [treeNote, setTreeNote] = useState<string | null>(null)
 
@@ -41,10 +41,8 @@ export default function BackyardSideWorld({
 
   const handleBallClick = () => {
     playSoftBoing()
-    setBallHop(true)
     setLeftNote('Boing! Bruno is fetching the ball! 🎾')
     onBallPlay()
-    window.setTimeout(() => setBallHop(false), 900)
     window.setTimeout(() => setLeftNote(null), 2600)
   }
 
@@ -82,8 +80,6 @@ export default function BackyardSideWorld({
 
   const handleBalloonClick = () => {
     playWindChime()
-    setBalloonFloat(true)
-    window.setTimeout(() => setBalloonFloat(false), 1600)
   }
 
   const gutterStyle: React.CSSProperties = {
@@ -170,50 +166,21 @@ export default function BackyardSideWorld({
         style={gutterStyle}
         aria-label="Meadow sky chimes and puppy play toys"
       >
-        {/* Top Sky Entertainment: Smiling Sunlit Cloud + Hanging Crystal Wind-Chime */}
-        <motion.button
-          type="button"
-          onClick={handleChimeClick}
-          animate={
-            chimeRing
-              ? { rotate: [0, -7, 7, -4, 4, 0], scale: 1.06 }
-              : calmMode
-              ? { y: 0 }
-              : { y: [0, -5, 0] }
-          }
-          transition={chimeRing ? { duration: 0.7 } : { duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
-          title="Tap for gentle sky wind-chimes!"
-          className="pointer-events-auto cursor-pointer mt-2 group focus:outline-none relative"
+        {/* Top Sky 3D Entertainment: Glowing Sun + Cloud + Metallic Rainbow Chime */}
+        <div
+          className="pointer-events-auto mt-1 relative flex flex-col items-center group"
+          title="Tap 3D Sky Wind-Chimes!"
         >
-          <svg viewBox="0 0 180 145" className="w-36 lg:w-44 h-auto drop-shadow-md overflow-visible">
-            <circle cx="42" cy="40" r="24" fill="#fde047" opacity="0.85" />
-            <circle cx="42" cy="40" r="18" fill="#facc15" />
-            <path
-              d="M42 74 C24 74 16 60 24 48 C28 33 50 28 66 38 C76 22 106 24 114 42 C132 42 142 58 130 72 C126 76 118 76 112 76 L42 76 Z"
-              fill="#ffffff"
-              stroke="#bae6fd"
-              strokeWidth="3.5"
+          <Suspense fallback={<div className="w-36 h-32" />}>
+            <PetYard3DProp
+              variant="chime"
+              widthPx={148}
+              heightPx={136}
+              calmMode={calmMode}
+              onActivate={handleChimeClick}
+              ariaLabel="3D Sun Cloud Wind Chime"
             />
-            <circle cx="66" cy="54" r="2.8" fill="#334155" />
-            <circle cx="88" cy="54" r="2.8" fill="#334155" />
-            <path d="M72 60 Q77 65 82 60" stroke="#334155" strokeWidth="2.4" strokeLinecap="round" fill="none" />
-            <circle cx="59" cy="59" r="4" fill="#fda4af" opacity="0.65" />
-            <circle cx="95" cy="59" r="4" fill="#fda4af" opacity="0.65" />
-
-            <line x1="78" y1="76" x2="78" y2="88" stroke="#94a3b8" strokeWidth="2" />
-            <rect x="54" y="88" width="48" height="6" rx="3" fill="#b45309" stroke="#78350f" strokeWidth="1.5" />
-            {[
-              { x: 60, h: 28, c: '#fb7185' },
-              { x: 71, h: 35, c: '#fbbf24' },
-              { x: 82, h: 32, c: '#34d399' },
-              { x: 93, h: 26, c: '#38bdf8' },
-            ].map((bar, i) => (
-              <g key={i}>
-                <line x1={bar.x + 2} y1="94" x2={bar.x + 2} y2="100" stroke="#cbd5e1" strokeWidth="1.2" />
-                <rect x={bar.x} y="100" width="5" height={bar.h} rx="2.5" fill={bar.c} />
-              </g>
-            ))}
-          </svg>
+          </Suspense>
           {chimeRing && (
             <motion.span
               initial={{ opacity: 0, y: 4 }}
@@ -223,10 +190,10 @@ export default function BackyardSideWorld({
               ♪ Chime! ♫
             </motion.span>
           )}
-        </motion.button>
+        </div>
 
-        {/* Left Lawn Interactive Toy Station (Tennis Ball, Treat Bowl, Garden Sign & Bush) */}
-        <div className="relative w-full flex flex-col items-center pointer-events-auto mb-1">
+        {/* Left Lawn Interactive 3D Toy Station (Pro Tennis Ball, Ceramic Food Bowl & Golden Acorn) */}
+        <div className="relative w-full flex flex-col items-center pointer-events-auto mb-3">
           <AnimatePresence>
             {leftNote && (
               <motion.div
@@ -240,57 +207,36 @@ export default function BackyardSideWorld({
             )}
           </AnimatePresence>
 
-          <svg viewBox="0 0 210 135" className="w-full max-w-[205px] h-auto drop-shadow-md overflow-visible">
-            {/* Cozy Meadow Bush & Park Signpost */}
-            <g transform="translate(36, 46)">
-              <rect x="14" y="24" width="8" height="44" rx="3" fill="#92400e" stroke="#451a03" strokeWidth="1.8" />
-              <rect x="-12" y="4" width="60" height="26" rx="6" fill="#fef3c7" stroke="#92400e" strokeWidth="2.2" />
-              <text x="18" y="20" textAnchor="middle" fontSize="9.5" fontWeight="900" fill="#78350f">
-                PLAY YARD
-              </text>
-            </g>
-
-            {/* Flower Shrub on Left Meadow */}
-            <g transform="translate(152, 82)">
-              <circle cx="-14" cy="14" r="18" fill="#16a34a" stroke="#14532d" strokeWidth="2" />
-              <circle cx="10" cy="14" r="16" fill="#22c55e" stroke="#14532d" strokeWidth="2" />
-              <circle cx="-2" cy="4" r="20" fill="#4ade80" stroke="#14532d" strokeWidth="2" />
-              <circle cx="-10" cy="4" r="4" fill="#fda4af" />
-              <circle cx="8" cy="8" r="4" fill="#fde047" />
-              <circle cx="-2" cy="-6" r="4" fill="#ffffff" />
-            </g>
-
-            {/* Interactive Bouncy Neon Tennis Ball */}
-            <g transform="translate(38, 106)" onClick={handleBallClick} className="cursor-pointer">
-              <motion.g
-                animate={ballHop ? { y: [0, -28, 0, -14, 0] } : { y: 0 }}
-                transition={{ duration: 0.7 }}
-              >
-                <circle cx="0" cy="0" r="13" fill="#a3e635" stroke="#4d7c0f" strokeWidth="2.2" />
-                <path d="M-9 -7 Q0 0 -9 7" stroke="#f7fee7" strokeWidth="2.2" fill="none" strokeLinecap="round" />
-                <path d="M9 -7 Q0 0 9 7" stroke="#f7fee7" strokeWidth="2.2" fill="none" strokeLinecap="round" />
-              </motion.g>
-            </g>
-
-            {/* Red Puppy Bowl & Bone Treat */}
-            <g transform="translate(96, 110)" onClick={handleTreatClick} className="cursor-pointer">
-              <ellipse cx="0" cy="-6" rx="16" ry="5.5" fill="#92400e" />
-              <circle cx="-6" cy="-7" r="3" fill="#d97706" />
-              <circle cx="1" cy="-8" r="3.2" fill="#b45309" />
-              <circle cx="7" cy="-7" r="2.8" fill="#d97706" />
-              <path d="M-19 4 L-15 -6 L15 -6 L19 4 C19 9 -19 9 -19 4 Z" fill="#ef4444" stroke="#991b1b" strokeWidth="2" />
-              <rect x="-5" y="-1" width="10" height="3" rx="1.2" fill="#ffffff" />
-            </g>
-
-            <g transform="translate(138, 118) rotate(-10)" onClick={handleTreatClick} className="cursor-pointer">
-              <circle cx="-11" cy="-3" r="3.8" fill="#fef3c7" stroke="#b45309" strokeWidth="1.5" />
-              <circle cx="-11" cy="3" r="3.8" fill="#fef3c7" stroke="#b45309" strokeWidth="1.5" />
-              <circle cx="11" cy="-3" r="3.8" fill="#fef3c7" stroke="#b45309" strokeWidth="1.5" />
-              <circle cx="11" cy="3" r="3.8" fill="#fef3c7" stroke="#b45309" strokeWidth="1.5" />
-              <rect x="-11" y="-3" width="22" height="6" fill="#fef3c7" stroke="#b45309" strokeWidth="1.3" />
-            </g>
-          </svg>
+          <Suspense fallback={<div className="w-40 h-28" />}>
+            <PetYard3DProp
+              variant="toys"
+              widthPx={172}
+              heightPx={112}
+              calmMode={calmMode}
+              onActivate={handleBallClick}
+              onSecondaryActivate={handleTreatClick}
+              ariaLabel="3D Ball and Food Bowl"
+            />
+          </Suspense>
         </div>
+      </div>
+
+      {/* Left-yard Toy Pills anchored neatly onto the bottom grass strip clear of pet paws */}
+      <div className="hidden xl:flex fixed bottom-2 left-4 z-[46] items-center gap-1.5 pointer-events-auto">
+        <button
+          type="button"
+          onClick={handleBallClick}
+          className="px-2.5 py-1 rounded-full bg-white/95 shadow-sm border border-emerald-200 text-[10px] font-black text-emerald-900 hover:bg-white cursor-pointer transition-transform active:scale-95"
+        >
+          🎾 Fetch
+        </button>
+        <button
+          type="button"
+          onClick={handleTreatClick}
+          className="px-2.5 py-1 rounded-full bg-white/95 shadow-sm border border-rose-200 text-[10px] font-black text-rose-900 hover:bg-white cursor-pointer transition-transform active:scale-95"
+        >
+          🥣 Feed
+        </button>
       </div>
 
       {/* ════════════════════════════════════════════════════════════════════════
@@ -301,31 +247,19 @@ export default function BackyardSideWorld({
         style={gutterStyle}
         aria-label="Interactive climbing oak tree for Nutmeg the Squirrel"
       >
-        {/* Upper Sky Fun: Drifting Pastel Hot-Air Balloon */}
-        <motion.button
-          type="button"
-          onClick={handleBalloonClick}
-          animate={
-            balloonFloat
-              ? { y: -22, scale: 1.08, rotate: [0, -6, 6, 0] }
-              : calmMode
-              ? { y: 0 }
-              : { y: [0, -7, 0] }
-          }
-          transition={balloonFloat ? { duration: 0.9 } : { duration: 4.8, repeat: Infinity, ease: 'easeInOut' }}
-          title="Tap the hot-air balloon!"
-          className="pointer-events-auto cursor-pointer mt-2 focus:outline-none"
-        >
-          <svg viewBox="0 0 110 120" className="w-24 lg:w-28 h-auto drop-shadow-md">
-            <path d="M24 44 C24 14 86 14 86 44 C86 64 68 78 55 82 C42 78 24 64 24 44 Z" fill="#f43f5e" stroke="#be123c" strokeWidth="2.5" />
-            <path d="M38 19 C34 45 40 70 50 81 L60 81 C70 70 76 45 72 19 Z" fill="#fbbf24" />
-            <path d="M50 17 C48 45 50 70 55 82 C60 70 62 45 60 17 Z" fill="#38bdf8" />
-            <line x1="46" y1="82" x2="48" y2="96" stroke="#92400e" strokeWidth="1.8" />
-            <line x1="64" y1="82" x2="62" y2="96" stroke="#92400e" strokeWidth="1.8" />
-            <rect x="44" y="96" width="22" height="14" rx="4" fill="#d97706" stroke="#78350f" strokeWidth="2" />
-            <text x="55" y="106" textAnchor="middle" fontSize="9" fontWeight="900" fill="#fffbeb">⭐</text>
-          </svg>
-        </motion.button>
+        {/* Upper Sky Fun: 3D Striped Hot-Air Balloon */}
+        <div className="pointer-events-auto mt-1" title="Tap the 3D hot-air balloon!">
+          <Suspense fallback={<div className="w-28 h-28" />}>
+            <PetYard3DProp
+              variant="balloon"
+              widthPx={126}
+              heightPx={124}
+              calmMode={calmMode}
+              onActivate={handleBalloonClick}
+              ariaLabel="3D Hot Air Balloon"
+            />
+          </Suspense>
+        </div>
 
         {/* Interactive Storybook Cartoon Climbing Oak Tree */}
         <div className="relative w-full flex flex-col items-center pointer-events-auto">

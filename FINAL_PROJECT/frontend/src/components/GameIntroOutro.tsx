@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, lazy, Suspense } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight, Star, Trophy } from 'lucide-react'
 import { useSensoryStore } from '../store/sensoryStore'
+
+const Kid3DOrb = lazy(() => import('./Kid3DOrb'))
 
 export type IntroOutroType = 'intro' | 'outro'
 
@@ -435,9 +437,14 @@ export default function GameIntroOutro({
           transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           className="relative glass-surface-elevated p-6 sm:p-8 max-w-lg w-full text-center z-10"
         >
-          {/* Badge Icon */}
-          <div className="w-24 h-24 mx-auto mb-4 rounded-3xl glass-pill bg-gradient-to-br from-amber-100/90 via-sky-100/90 to-rose-100/80 flex items-center justify-center text-5xl shadow-md border-2 border-white animate-float">
-            {gameIcon}
+          {/* Badge Icon with 3D Star Corner */}
+          <div className="relative w-24 h-24 mx-auto mb-4 rounded-3xl glass-pill bg-gradient-to-br from-amber-100/90 via-sky-100/90 to-rose-100/80 flex items-center justify-center text-5xl shadow-md border-2 border-white animate-float">
+            <span>{gameIcon}</span>
+            <div className="absolute -top-5 -right-5 pointer-events-none drop-shadow-sm">
+              <Suspense fallback={null}>
+                <Kid3DOrb variant="star" sizePx={52} interactive={false} />
+              </Suspense>
+            </div>
           </div>
 
           {/* Level Pill */}
@@ -699,9 +706,17 @@ export default function GameIntroOutro({
         transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
         className="relative glass-surface-elevated border-2 border-amber-300/75 p-6 sm:p-9 max-w-lg w-full text-center z-10"
       >
-        {/* Celebration Trophy Icon */}
-        <div className="w-22 h-22 mx-auto mb-4 rounded-3xl bg-gradient-to-br from-amber-300 to-amber-500 text-white flex items-center justify-center shadow-lg border-4 border-white animate-float">
-          <Trophy className="w-11 h-11" />
+        {/* Celebration 3D Trophy */}
+        <div className="w-28 h-28 mx-auto mb-2 flex items-center justify-center">
+          <Suspense
+            fallback={
+              <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-amber-300 to-amber-500 text-white flex items-center justify-center">
+                <Trophy className="w-10 h-10" />
+              </div>
+            }
+          >
+            <Kid3DOrb variant="trophy" sizePx={116} spinBurst ariaLabel="3D Victory Trophy" />
+          </Suspense>
         </div>
 
         {/* Outro Title */}

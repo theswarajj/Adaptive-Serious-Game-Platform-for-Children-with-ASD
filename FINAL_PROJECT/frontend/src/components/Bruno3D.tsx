@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 
 export type Dog3DAction =
   | 'idle'
@@ -14,13 +15,35 @@ export type Dog3DAction =
   | 'admire'
   | 'sleep'
 
+export type BrunoAccessory = 'none' | 'shades' | 'bowtie' | 'crown'
+
 interface Bruno3DProps {
   action?: Dog3DAction
   facingLeft?: boolean
   calmMode?: boolean
   sizePx?: number
+  accessory?: BrunoAccessory
+  heartBurstTick?: number
   className?: string
   onClick?: () => void
+}
+
+function createBrunoHeartGeo(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape()
+  s.moveTo(0, -0.04)
+  s.bezierCurveTo(0.05, -0.01, 0.065, 0.045, 0.032, 0.055)
+  s.bezierCurveTo(0.01, 0.06, 0, 0.035, 0, 0.025)
+  s.bezierCurveTo(0, 0.035, -0.01, 0.06, -0.032, 0.055)
+  s.bezierCurveTo(-0.065, 0.045, -0.05, -0.01, 0, -0.04)
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth: 0.02,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.006,
+    bevelSegments: 4,
+  })
+  g.center()
+  return g
 }
 
 function createShadowTexture(): THREE.CanvasTexture {
@@ -111,6 +134,8 @@ export default function Bruno3D({
   facingLeft = false,
   calmMode = false,
   sizePx = 168,
+  accessory = 'none',
+  heartBurstTick = 0,
   className = '',
   onClick,
 }: Bruno3DProps) {
@@ -120,7 +145,9 @@ export default function Bruno3D({
   const actionRef = useRef<Dog3DAction>(action)
   const facingLeftRef = useRef<boolean>(facingLeft)
   const calmRef = useRef<boolean>(calmMode)
+  const accessoryRef = useRef<BrunoAccessory>(accessory)
   const spinStartRef = useRef<number>(0)
+  const spawnHeartsRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (action === 'spin' && actionRef.current !== 'spin') {
@@ -136,6 +163,14 @@ export default function Bruno3D({
   useEffect(() => {
     calmRef.current = calmMode
   }, [calmMode])
+
+  useEffect(() => {
+    accessoryRef.current = accessory
+  }, [accessory])
+
+  useEffect(() => {
+    if (heartBurstTick > 0) spawnHeartsRef.current?.()
+  }, [heartBurstTick])
 
   useEffect(() => {
     const container = mountRef.current
@@ -159,11 +194,15 @@ export default function Bruno3D({
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
+    const pmremGenerator = new THREE.PMREMGenerator(renderer)
+    pmremGenerator.compileEquirectangularShader()
+    const roomEnv = new RoomEnvironment()
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04)
     const camera = new THREE.PerspectiveCamera(37, 1, 0.1, 30)
     camera.position.set(0, 1.24, 3.95)
     camera.lookAt(0, 0.94, 0)
 
-    // Premium Studio 4-Light Rig so ebony Rottweiler coat has silky contours & catchlights
+    // Original Premium Studio 4-Light Rig (silky ebony coat contours & warm mahogany-tan markings)
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0xfde68a, 1.6)
     scene.add(hemiLight)
 
@@ -179,7 +218,7 @@ export default function Bruno3D({
     bounceLight.position.set(0.25, 0.4, 2.4)
     scene.add(bounceLight)
 
-    // Silky Ebony & Toasted Mahogany-Tan Rottweiler Fur Textures
+    // Original Silky Ebony & Toasted Mahogany-Tan Rottweiler Fur Textures
     const blackCoatTex = createPuppyCoatTextures('#1e293b', '#475569', '#0b1120')
     const tanCoatTex = createPuppyCoatTextures('#ea853f', '#ffba7a', '#b34812')
 
@@ -215,9 +254,17 @@ export default function Bruno3D({
       roughness: 0.08,
       clearcoat: 1.0,
       clearcoatRoughness: 0.06,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.85,
     })
     const irisMat = new THREE.MeshStandardMaterial({ color: 0x5c2406, roughness: 0.14 })
-    const pupilMat = new THREE.MeshPhysicalMaterial({ color: 0x050811, roughness: 0.02, clearcoat: 1.0 })
+    const pupilMat = new THREE.MeshPhysicalMaterial({
+      color: 0x050811,
+      roughness: 0.02,
+      clearcoat: 1.0,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.85,
+    })
     const shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff })
     const pinkMat = new THREE.MeshStandardMaterial({
       color: 0xfb7185,
@@ -229,6 +276,8 @@ export default function Bruno3D({
       color: 0xef4444,
       roughness: 0.25,
       clearcoat: 0.6,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.4,
     })
     const goldMat = new THREE.MeshStandardMaterial({
       color: 0xfacc15,
@@ -236,8 +285,16 @@ export default function Bruno3D({
       roughness: 0.2,
       emissive: new THREE.Color(0xd97706),
       emissiveIntensity: 0.24,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.85,
     })
-    const silverMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, metalness: 0.55, roughness: 0.22 })
+    const silverMat = new THREE.MeshStandardMaterial({
+      color: 0xf1f5f9,
+      metalness: 0.55,
+      roughness: 0.22,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.8,
+    })
     const mouthMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.45 })
     const boneMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.4 })
     const kibbleMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.55 })
@@ -460,6 +517,80 @@ export default function Bruno3D({
     const earL = makeEar(-1)
     const earR = makeEar(1)
 
+    // ─── Live 3D Wardrobe Accessories for Bruno ───
+    const shadeFrameMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0f172a,
+      roughness: 0.16,
+      metalness: 0.3,
+      clearcoat: 1.0,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.9,
+    })
+    const shadeLensMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0284c7,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.22,
+      roughness: 0.04,
+      metalness: 0.4,
+      iridescence: 0.9,
+      clearcoat: 1.0,
+      envMap: envTarget.texture,
+      envMapIntensity: 1.0,
+    })
+    const bowtieMat = new THREE.MeshStandardMaterial({
+      color: 0x0284c7,
+      roughness: 0.48,
+    })
+
+    const shadesGroup = new THREE.Group()
+    shadesGroup.position.set(0, 0.248, 0.455)
+    const bridgeBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.14, 6, 8), shadeFrameMat)
+    bridgeBar.rotation.z = Math.PI / 2
+    shadesGroup.add(bridgeBar)
+    ;[-1, 1].forEach((side) => {
+      const rim = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.12, 0.032), shadeFrameMat)
+      rim.position.set(side * 0.16, 0, 0)
+      rim.rotation.y = side * -0.15
+      shadesGroup.add(rim)
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.088, 0.038), shadeLensMat)
+      lens.position.set(side * 0.16, 0, 0.004)
+      lens.rotation.y = side * -0.15
+      shadesGroup.add(lens)
+    })
+    shadesGroup.visible = accessory === 'shades'
+    headPivot.add(shadesGroup)
+
+    const brunoCrownGroup = new THREE.Group()
+    brunoCrownGroup.position.set(0, 0.59, 0.03)
+    const bCrownRing = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.032, 12, 26), goldMat)
+    bCrownRing.rotation.x = Math.PI / 2
+    brunoCrownGroup.add(bCrownRing)
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2
+      const peak = new THREE.Mesh(new THREE.ConeGeometry(0.046, 0.125, 10), goldMat)
+      peak.position.set(Math.sin(a) * 0.165, 0.068, Math.cos(a) * 0.165)
+      brunoCrownGroup.add(peak)
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), i === 0 ? shadeLensMat : goldMat)
+      tip.position.set(Math.sin(a) * 0.165, 0.135, Math.cos(a) * 0.165)
+      brunoCrownGroup.add(tip)
+    }
+    brunoCrownGroup.visible = accessory === 'crown'
+    headPivot.add(brunoCrownGroup)
+
+    const bowtieGroup = new THREE.Group()
+    bowtieGroup.position.set(0, 0.28, 0.395)
+    ;[-1, 1].forEach((side) => {
+      const wing = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.13, 12), bowtieMat)
+      wing.rotation.z = side * (Math.PI / 2)
+      wing.scale.set(1, 1, 0.45)
+      wing.position.set(side * 0.075, 0, 0)
+      bowtieGroup.add(wing)
+    })
+    const bowKnot = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 12), bowtieMat)
+    bowtieGroup.add(bowKnot)
+    bowtieGroup.visible = accessory === 'bowtie'
+    torsoGroup.add(bowtieGroup)
+
     // ─── Full-Stride Shoulder-Hinged Front Legs with Rounded Caramel Paws & 3 Toes ───
     const makeFrontLeg = (side: -1 | 1) => {
       const armPivot = new THREE.Group()
@@ -575,21 +706,27 @@ export default function Bruno3D({
     // Floating 3D Heart, Kibble & Star Sparkles
     const particles: { mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number }[] = []
     const particleGeo = new THREE.OctahedronGeometry(0.055, 0)
-    const spawnParticle = (color: number, x: number, y: number, z: number, vyBoost = 0.025) => {
-      if (particles.length > 18 || calmRef.current) return
+    const heartGeo = createBrunoHeartGeo()
+    const spawnParticle = (color: number, x: number, y: number, z: number, vyBoost = 0.025, useHeart = false) => {
+      if (particles.length > 22 || calmRef.current) return
       const m = new THREE.Mesh(
-        particleGeo,
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92 })
+        useHeart ? heartGeo : particleGeo,
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.94, side: THREE.DoubleSide })
       )
       m.position.set(x, y, z)
       scene.add(m)
       particles.push({
         mesh: m,
-        vx: (Math.random() - 0.5) * 0.032,
-        vy: vyBoost + Math.random() * 0.02,
+        vx: (Math.random() - 0.5) * 0.034,
+        vy: vyBoost + Math.random() * 0.022,
         vz: (Math.random() - 0.5) * 0.025,
         life: 1.0,
       })
+    }
+    spawnHeartsRef.current = () => {
+      for (let i = 0; i < 6; i++) {
+        spawnParticle(i % 2 === 0 ? 0xfb7185 : 0x38bdf8, (Math.random() - 0.5) * 0.6, 1.4, 0.35, 0.026, i % 2 === 0)
+      }
     }
 
     const pointerTarget = { x: 0, y: 0 }
@@ -650,6 +787,10 @@ export default function Bruno3D({
       const py = curAction === 'admire' ? 0.022 : pointerTarget.y * 0.015
       eyeL.pupil.position.set(px, py, 0.02)
       eyeR.pupil.position.set(px, py, 0.02)
+      const curAcc = accessoryRef.current
+      shadesGroup.visible = curAcc === 'shades'
+      brunoCrownGroup.visible = curAcc === 'crown'
+      bowtieGroup.visible = curAcc === 'bowtie'
 
       const blinkCycle = t % 3.6
       const lidTarget =
@@ -869,6 +1010,11 @@ export default function Bruno3D({
       ;[blackCoatTex.map, blackCoatTex.bumpMap, tanCoatTex.map, tanCoatTex.bumpMap, shadowTex].forEach((tx) =>
         tx.dispose()
       )
+      particleGeo.dispose()
+      heartGeo.dispose()
+      envTarget.dispose()
+      roomEnv.dispose()
+      pmremGenerator.dispose()
       renderer.dispose()
       container.innerHTML = ''
     }

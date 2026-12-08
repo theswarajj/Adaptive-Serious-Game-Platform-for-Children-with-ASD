@@ -39,6 +39,9 @@ export default function AIStudentBriefCard({
   student,
   assignments = [],
   observations = [],
+  teacherObservations = [],
+  parentObservations = [],
+  parentFeedback = [],
   behavioralInsights,
   attentionStatus,
   portalSource,
@@ -48,11 +51,15 @@ export default function AIStudentBriefCard({
   guardianName,
   studentAvatar,
   canEditBand = false,
+  onEditWeights,
   onPrintView,
 }: {
   student: any
   assignments?: any[]
   observations?: any[]
+  teacherObservations?: any[]
+  parentObservations?: any[]
+  parentFeedback?: any[]
   behavioralInsights?: { strengths?: string[]; growth_areas?: string[]; confidence_score?: number } | null
   attentionStatus?: string
   portalSource: DownloadPortalSource
@@ -62,6 +69,7 @@ export default function AIStudentBriefCard({
   guardianName?: string
   studentAvatar?: string
   canEditBand?: boolean
+  onEditWeights?: () => void
   onPrintView?: () => void
 }) {
   const {
@@ -69,6 +77,9 @@ export default function AIStudentBriefCard({
     saveBandCertificate,
     profiles,
     gamesCompleted,
+    defaultBandWeights,
+    studentBandWeights,
+    uploadedStudentRecords,
     userId,
     username,
     schoolName: globalSchoolName,
@@ -84,7 +95,7 @@ export default function AIStudentBriefCard({
   const resolvedStudentName = storedKidProfile.displayName || student?.full_name || student?.name || 'Alex Miller'
 
   const [serverCert, setServerCert] = useState<BandCertificatePayload | null>(null)
-  const [showRubricDetails, setShowRubricDetails] = useState(canEditBand)
+  const [showRubricDetails, setShowRubricDetails] = useState(true)
   const [showAllGamesTable, setShowAllGamesTable] = useState(true)
   const [downloading, setDownloading] = useState(false)
   const [lastDownloadInfo, setLastDownloadInfo] = useState<string | null>(null)
@@ -176,12 +187,39 @@ export default function AIStudentBriefCard({
       }
     : null
 
+  const activeWeights = studentBandWeights[studentId] || defaultBandWeights
+  const activeWeightLabel = studentBandWeights[studentId]
+    ? `Custom Profile (${resolvedStudentName})`
+    : 'Classroom Default Matrix'
+  const localRecords = uploadedStudentRecords[studentId] || []
+  const mergedObservations = [...localRecords, ...observations]
+  const mergedTeacherObs = [
+    ...teacherObservations,
+    ...localRecords.filter((r) => r.source === 'Educator'),
+    ...(Array.isArray(student?.teacher_observations) ? student.teacher_observations : []),
+  ]
+  const mergedParentObs = [
+    ...parentObservations,
+    ...localRecords.filter((r) => r.source === 'Parent'),
+    ...(Array.isArray(student?.parent_observations) ? student.parent_observations : []),
+  ]
+  const mergedParentFeedback = [
+    ...parentFeedback,
+    ...localRecords.filter((r) => r.source === 'Parent Feedback'),
+    ...(Array.isArray(student?.parent_feedback) ? student.parent_feedback : []),
+  ]
+
   const previewReport = buildStudentAISynthesis({
     student: { ...student, full_name: resolvedStudentName },
     assignments,
     sessionHistory: student?.session_history,
     clientGamesCompleted: gamesCompleted,
-    observations,
+    observations: mergedObservations,
+    teacherObservations: mergedTeacherObs,
+    parentObservations: mergedParentObs,
+    parentFeedback: mergedParentFeedback,
+    weights: activeWeights,
+    weightSourceLabel: activeWeightLabel,
     behavioralInsights,
     attentionStatus,
     portalSource,
@@ -325,7 +363,12 @@ export default function AIStudentBriefCard({
         assignments,
         sessionHistory: student?.session_history,
         clientGamesCompleted: gamesCompleted,
-        observations,
+        observations: mergedObservations,
+        teacherObservations: mergedTeacherObs,
+        parentObservations: mergedParentObs,
+        parentFeedback: mergedParentFeedback,
+        weights: activeWeights,
+        weightSourceLabel: activeWeightLabel,
         behavioralInsights,
         attentionStatus,
         portalSource,
@@ -350,31 +393,32 @@ export default function AIStudentBriefCard({
   const previewTierLabel = getBandTierLabel(draftBand)
 
   return (
-    <section className="glass-surface-elevated p-6 sm:p-7 space-y-6">
+    <section className="glass-surface-elevated p-6 sm:p-8 space-y-6 relative overflow-hidden">
+      <div className="h-1.5 bg-gradient-to-r from-[#1CB0F6] via-[#58CC02] to-[#FF9600] -mx-6 -mt-6 sm:-mx-8 sm:-mt-8 mb-6" />
       {/* Header Row with Student Photo & PDF Export */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200/70 pb-5">
         <div className="flex items-start gap-4">
-          <UserAvatar avatar={resolvedStudentAvatar} name={resolvedStudentName} size="lg" />
-          <div className="space-y-1">
+          <div className="p-0.5 rounded-2xl bg-gradient-to-br from-[#1CB0F6] via-emerald-400 to-amber-400 shadow-sm shrink-0">
+            <UserAvatar avatar={resolvedStudentAvatar} name={resolvedStudentName} size="lg" />
+          </div>
+          <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/12 text-sky-800 border border-sky-200/80">
                 <Sparkles className="w-3.5 h-3.5 text-[#1CB0F6]" />
-                <span>AI Dossier &amp; 15-Game Marks</span>
+                <span>Executive AI Dossier &amp; 15-Game Marks</span>
               </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/12 text-emerald-800">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/12 text-emerald-800 border border-emerald-200/70">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#58CC02]" />
-                <span>Photo &amp; Certificate PDF</span>
+                <span>4-Page PDF &amp; Gold Certificate Ready</span>
               </span>
             </div>
             <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl text-slate-900">
               {previewReport.aiSuggestionNote.headline}
             </h2>
             <p className="text-xs text-slate-500 font-medium">
-              Portal Stamp: <strong className="text-slate-700">{portalSource}</strong> • Platform Total:{' '}
-              <strong className="text-emerald-700 tabular-nums">
-                {marksSum.totalScore.toFixed(1)}/{marksSum.maxPossibleScore}
-              </strong>{' '}
-              ({marksSum.masteredCount}/15 Mastered)
+              Institution: <strong className="text-slate-700">{liveSchoolName}</strong> • Portal Stamp:{' '}
+              <strong className="text-slate-700">{portalSource}</strong> • Downloaded By:{' '}
+              <strong className="text-slate-700">{downloadedBy}</strong>
             </p>
           </div>
         </div>
@@ -390,11 +434,66 @@ export default function AIStudentBriefCard({
             variant="blue"
             disabled={downloading}
             onClick={handleDownloadPdf}
-            className="px-5 py-2.5 text-xs"
+            className="px-5 py-2.5 text-xs shadow-[0_8px_22px_-6px_rgba(28,176,246,0.55)]"
           >
             <Download className="w-4 h-4" />
             <span>{downloading ? 'Building 4-Page PDF...' : 'Download Report & Certificate PDF'}</span>
           </GlassButton3D>
+        </div>
+      </div>
+
+      {/* 4-Tile Executive Telemetry Bar */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="p-3.5 rounded-2xl bg-gradient-to-br from-amber-50/90 to-white border border-amber-200/80 border-l-4 border-l-amber-500 shadow-sm">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Performance Standing</div>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="font-[var(--font-display)] font-bold text-xl text-slate-900 tabular-nums">
+              {band.effectiveBand.toFixed(1)}
+              <span className="text-xs font-mono text-slate-400"> / 10</span>
+            </span>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+              {band.teacherCertified ? 'Certified ★' : 'AI Draft'}
+            </span>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-2xl bg-gradient-to-br from-emerald-50/90 to-white border border-emerald-200/80 border-l-4 border-l-emerald-500 shadow-sm">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">15-Game Total Marks</div>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="font-[var(--font-display)] font-bold text-xl text-slate-900 tabular-nums">
+              {marksSum.totalScore.toFixed(1)}
+              <span className="text-xs font-mono text-slate-400"> / {marksSum.maxPossibleScore}</span>
+            </span>
+            <span className="text-[10px] font-mono font-bold text-emerald-700">
+              {Math.round((marksSum.totalScore / Math.max(1, marksSum.maxPossibleScore)) * 100)}%
+            </span>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-2xl bg-gradient-to-br from-sky-50/90 to-white border border-sky-200/80 border-l-4 border-l-sky-500 shadow-sm">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-sky-700">Curriculum Mastery</div>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="font-[var(--font-display)] font-bold text-xl text-slate-900 tabular-nums">
+              {marksSum.masteredCount}
+              <span className="text-xs font-mono text-slate-400"> / {marksSum.totalGames}</span>
+            </span>
+            <span className="text-[10px] font-mono font-bold text-sky-700">
+              Avg {marksSum.attemptedAverageOutOf10.toFixed(1)}/10
+            </span>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-2xl bg-gradient-to-br from-indigo-50/90 to-white border border-indigo-200/80 border-l-4 border-l-indigo-500 shadow-sm">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">Practice &amp; Engagement</div>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="font-[var(--font-display)] font-bold text-xl text-slate-900 tabular-nums">
+              {previewReport.student.totalMinutes}
+              <span className="text-xs font-mono text-slate-400"> mins</span>
+            </span>
+            <span className="text-[10px] font-bold text-indigo-700">
+              {previewReport.student.sessionsCount} rounds
+            </span>
+          </div>
         </div>
       </div>
 
@@ -477,11 +576,14 @@ export default function AIStudentBriefCard({
       )}
 
       {/* ── Band Score Certificate Plaque & Strict AI Rubric Panel ─────────── */}
-      <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 sm:p-6 shadow-xl border border-amber-400/30 space-y-5">
+      <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 sm:p-6 shadow-xl border border-amber-400/35 ring-1 ring-white/10 space-y-5 relative overflow-hidden">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="flex items-center gap-4">
-            <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 p-0.5 shadow-lg shrink-0">
-              <div className="w-full h-full rounded-[14px] bg-slate-950 flex flex-col items-center justify-center">
+            <div className="w-[88px] h-[88px] rounded-2xl bg-gradient-to-br from-amber-300 via-amber-500 to-amber-700 p-0.5 shadow-[0_0_24px_rgba(245,158,11,0.35)] shrink-0">
+              <div className="w-full h-full rounded-[14px] bg-slate-950 flex flex-col items-center justify-center ring-1 ring-amber-300/20">
+                <span className="text-[9px] font-bold uppercase tracking-widest text-amber-300/80 mb-0.5">
+                  Band
+                </span>
                 <span className="font-[var(--font-display)] font-bold text-2xl text-white tabular-nums leading-none">
                   {band.effectiveBand.toFixed(1)}
                 </span>
@@ -565,11 +667,11 @@ export default function AIStudentBriefCard({
                 </div>
 
                 <div className="flex justify-between text-[9px] font-mono text-slate-400 tabular-nums">
-                  <span>0.0</span>
+                  <span>0.0 Emerging</span>
                   <span>2.0</span>
-                  <span>4.0</span>
-                  <span>6.0</span>
-                  <span>8.0</span>
+                  <span>4.0 Developing</span>
+                  <span>6.0 Proficient</span>
+                  <span>8.0 Exemplary</span>
                   <span>10.0</span>
                 </div>
               </div>
@@ -590,37 +692,91 @@ export default function AIStudentBriefCard({
           </button>
         </div>
 
-        {/* Strict 5-Factor AI Valuation Breakdown */}
+        {/* Transparent Multi-Source Weighted Band Formula Breakdown */}
         {showRubricDetails && (
-          <div className="pt-4 border-t border-white/10 space-y-3">
+          <div className="pt-4 border-t border-white/10 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-bold text-amber-300 uppercase tracking-wider text-[11px]">
-                Strict Non-Linear AI Valuation Factors
-              </span>
-              <span className="font-mono text-[11px] text-slate-300">
-                AI Strict Output: <strong className="text-white">{band.aiSuggestedBand.toFixed(1)} / 10.0</strong>
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-amber-300 uppercase tracking-wider text-[11px]">
+                  How This Band Is Calculated (All Student &amp; Upload Data)
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-white/10 text-sky-200 border border-white/15">
+                  {band.weightSourceLabel}
+                </span>
+              </div>
+              <div className="flex items-center gap-2.5">
+                {canEditBand && onEditWeights && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playTapSound()
+                      onEditWeights()
+                    }}
+                    className="px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    Edit Weights →
+                  </button>
+                )}
+                <span className="font-mono text-[11px] text-slate-300">
+                  Weighted Sum:{' '}
+                  <strong className="text-white">{band.weightedBaseBand.toFixed(2)}</strong>
+                  {band.rigorAdjustment !== 0 && (
+                    <span className="text-amber-300"> ({band.rigorAdjustment.toFixed(2)} adj)</span>
+                  )}{' '}
+                  → <strong className="text-emerald-300">{band.aiSuggestedBand.toFixed(1)} / 10.0</strong>
+                </span>
+              </div>
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              {band.factors.map((f) => (
-                <div key={f.criterion} className="p-3 rounded-2xl bg-white/6 border border-white/10 space-y-1 text-xs">
-                  <div className="text-[11px] font-bold text-slate-300 leading-snug">{f.criterion}</div>
-                  <div className="font-mono text-xs font-bold text-white">{f.observed}</div>
-                  <div
-                    className={`font-mono text-[11px] font-bold ${
-                      f.impact.startsWith('-') ? 'text-amber-300' : 'text-emerald-300'
-                    }`}
-                  >
-                    {f.impact}
+              {band.weightBreakdown.map((wb) => (
+                <div
+                  key={wb.key}
+                  className="p-3 rounded-2xl bg-white/8 border border-white/15 flex flex-col justify-between gap-2 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold text-white leading-snug">{wb.label}</span>
+                      <span className="px-1.5 py-0.5 rounded-md bg-sky-400/20 text-sky-200 font-mono text-[10px] font-bold shrink-0">
+                        {wb.normalizedWeightPct.toFixed(0)}% wt
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-300/90 leading-snug">{wb.rawEvidenceDetail}</div>
+                  </div>
+
+                  <div className="pt-1.5 border-t border-white/10 space-y-1">
+                    <div className="flex items-baseline justify-between font-mono text-[11px]">
+                      <span className="text-slate-300">Score: {wb.sectionScoreOutOf10.toFixed(1)}/10</span>
+                      <span className="font-bold text-emerald-300">+{wb.weightedPoints.toFixed(2)}</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400"
+                        style={{ width: `${Math.min(100, Math.max(4, wb.sectionScoreOutOf10 * 10))}%` }}
+                      />
+                    </div>
                   </div>
                 </div>
               ))}
             </div>
 
+            <div className="p-3 rounded-xl bg-white/6 border border-white/12 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-200 font-mono">
+              <span>
+                {band.weightBreakdown.map((wb) => `(${wb.sectionScoreOutOf10.toFixed(1)}×${wb.normalizedWeightPct.toFixed(0)}%)`).join(' + ')}
+                {band.rigorAdjustment !== 0 ? ` ${band.rigorAdjustment.toFixed(2)} adj` : ''}
+                {' = '}
+                <strong className="text-amber-300">{band.aiSuggestedBand.toFixed(1)} / 10.0</strong>
+              </span>
+              {!canEditBand && (
+                <span className="text-[10px] text-sky-300 font-sans font-semibold">
+                  Read-only transparency view • Weights managed by Educator
+                </span>
+              )}
+            </div>
+
             {band.hardGatesTriggered.length > 0 && (
               <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/35 text-[11px] text-amber-100 font-medium">
-                <strong>Tough Valuation Caps Applied:</strong> {band.hardGatesTriggered.join(' • ')}
+                <strong>Clinical Rigor &amp; Advisory Notes:</strong> {band.hardGatesTriggered.join(' • ')}
               </div>
             )}
           </div>
@@ -752,9 +908,195 @@ export default function AIStudentBriefCard({
         )}
       </div>
 
+      {/* ── Interactive Live Official 4th-Page Certificate Preview ────────── */}
+      <details
+        open
+        className="group rounded-3xl border border-amber-300/80 bg-gradient-to-br from-[#FFFDF7] via-[#FEF9EA] to-[#FDF5DC] shadow-[0_14px_38px_-14px_rgba(180,83,9,0.28)] overflow-hidden"
+      >
+        <summary
+          onClick={() => playTapSound()}
+          className="list-none cursor-pointer px-5 py-3.5 bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-950 text-white flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/40 select-none"
+        >
+          <div className="flex items-center gap-2.5">
+            <Award className="w-4 h-4 text-amber-300 shrink-0" />
+            <span className="text-xs font-bold tracking-wider uppercase text-amber-100">
+              Official Performance Certificate — Live Parchment Preview
+            </span>
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-400/20 text-amber-200 border border-amber-400/35">
+              Page 4 of Export PDF
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-200 bg-white/10 px-3 py-1 rounded-full">
+            <span>Toggle Preview</span>
+            <ChevronDown className="w-3.5 h-3.5 transition-transform duration-200 group-open:rotate-180" />
+          </span>
+        </summary>
+
+        <div className="p-4 sm:p-6">
+          <div className="rounded-2xl border-2 border-amber-500/65 p-1.5 bg-[#FFFDF8]">
+            <div className="rounded-xl border border-amber-400/45 bg-gradient-to-b from-[#FFFDF7] to-[#FEF9EC] p-5 sm:p-7 space-y-6 relative overflow-hidden">
+              {/* Header Crest Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/80 pb-4">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-amber-800">
+                    {liveSchoolName}
+                  </div>
+                  <h3
+                    style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
+                    className="text-2xl sm:text-3xl font-bold text-slate-950 leading-tight"
+                  >
+                    Certificate of Adaptive Achievement &amp; Standing
+                  </h3>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-slate-950 text-amber-300 font-mono text-[10px] font-bold border border-amber-400/50">
+                  {previewReport.verification.verificationCode}
+                </span>
+              </div>
+
+              {/* Center Student Portrait & Citation */}
+              <div className="flex flex-col items-center text-center space-y-2.5">
+                <div className="p-1 rounded-full bg-gradient-to-br from-amber-300 via-amber-500 to-amber-700 shadow-md">
+                  <UserAvatar avatar={resolvedStudentAvatar} name={resolvedStudentName} size="lg" />
+                </div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.24em] text-slate-500">
+                  Proudly Awarded To
+                </div>
+                <div
+                  style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
+                  className="text-3xl sm:text-4xl font-bold text-slate-950 leading-none"
+                >
+                  {resolvedStudentName}
+                </div>
+                <p className="text-xs text-slate-600 max-w-xl leading-relaxed">
+                  Having completed <strong className="text-slate-900">{marksSum.masteredCount}</strong> of{' '}
+                  <strong className="text-slate-900">{marksSum.totalGames}</strong> curriculum quests across 5 adaptive
+                  skill tiers with a cumulative score of{' '}
+                  <strong className="text-emerald-800 font-mono">
+                    {marksSum.totalScore.toFixed(1)} / {marksSum.maxPossibleScore}.0
+                  </strong>{' '}
+                  under <strong className="text-slate-900">{liveTeacherName}</strong>.
+                </p>
+              </div>
+
+              {/* Tri-Column Ceremonial Medallion Row */}
+              <div className="grid grid-cols-1 md:grid-cols-3 items-center gap-4 pt-1">
+                <div className="text-center p-3.5 rounded-2xl border-y border-amber-400/50 bg-white/75 space-y-0.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    15-Game Scorecard
+                  </div>
+                  <div className="font-[var(--font-display)] font-bold text-xl text-slate-900 tabular-nums">
+                    {marksSum.totalScore.toFixed(1)} / {marksSum.maxPossibleScore}
+                  </div>
+                  <div className="text-[11px] font-mono font-semibold text-sky-700">
+                    Attempted Avg: {marksSum.attemptedAverageOutOf10.toFixed(1)}/10
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-center justify-center">
+                  <div className="w-36 h-36 rounded-full bg-gradient-to-br from-amber-300 via-amber-500 to-amber-700 p-1.5 shadow-[0_12px_28px_-8px_rgba(180,83,9,0.45)] flex items-center justify-center">
+                    <div className="w-full h-full rounded-full bg-slate-950 border border-amber-300/55 flex flex-col items-center justify-center text-center px-2">
+                      <span className="text-[8px] font-bold uppercase tracking-wider text-amber-300">
+                        {band.teacherCertified ? 'Final Certified Band' : 'AI Benchmark'}
+                      </span>
+                      <div className="flex items-baseline justify-center gap-1 mt-0.5">
+                        <span className="font-[var(--font-display)] font-bold text-3xl text-white tabular-nums">
+                          {band.effectiveBand.toFixed(1)}
+                        </span>
+                        <span className="text-xs font-bold text-slate-300">/ 10</span>
+                      </div>
+                      <span className="text-[9px] font-mono font-bold text-emerald-300 mt-1">
+                        AI Strict: {band.aiSuggestedBand.toFixed(1)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-center p-3.5 rounded-2xl border-y border-amber-400/50 bg-white/75 space-y-0.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Curriculum Standing
+                  </div>
+                  <div className="font-[var(--font-display)] font-bold text-xl text-emerald-700 tabular-nums">
+                    {marksSum.masteredCount} / {marksSum.totalGames} Mastered
+                  </div>
+                  <div className="text-[11px] font-bold text-amber-700">
+                    {band.teacherCertified ? '★ Educator Certified' : 'Awaiting Sign-Off'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Standing Crest Ribbon */}
+              <div className="flex justify-center">
+                <div className="px-6 py-2 rounded-lg bg-slate-950 border border-amber-500/70 shadow-sm text-center">
+                  <span
+                    style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
+                    className="text-base sm:text-lg font-bold text-amber-300"
+                  >
+                    {band.effectiveTierLabel}
+                  </span>
+                </div>
+              </div>
+
+              {/* Citation Plaque */}
+              <div className="p-4 rounded-xl bg-white/90 border border-amber-300/70 text-center space-y-1">
+                <div className="text-[9px] font-bold uppercase tracking-[0.18em] text-amber-800">
+                  Official Educator Citation &amp; Evaluation Remarks
+                </div>
+                <p
+                  style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
+                  className="text-base sm:text-lg italic font-semibold text-slate-800 leading-snug max-w-2xl mx-auto"
+                >
+                  “{(band.educatorRemarks || '').trim()}”
+                </p>
+              </div>
+
+              {/* 3-Column Bottom Authorization Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-4 pt-3 border-t border-amber-200/80 text-center">
+                <div className="space-y-0.5">
+                  <div
+                    style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
+                    className="text-xl italic font-bold text-slate-900"
+                  >
+                    {band.certifiedBy}
+                  </div>
+                  <div className="h-px bg-slate-400/60 w-44 mx-auto" />
+                  <div className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                    Authorized Educator / Assessor
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-center">
+                  <div className="w-16 h-16 rounded-full border-2 border-dashed border-amber-600/80 bg-amber-500/10 flex flex-col items-center justify-center shadow-inner">
+                    <span className="text-[7px] font-bold text-amber-800 tracking-wider">SKILLSPARK</span>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-950 text-amber-300 text-[8px] font-bold my-0.5">
+                      VERIFIED
+                    </span>
+                    <span className="text-[7px] font-bold text-emerald-700">OFFICIAL SEAL</span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-center sm:items-end gap-1.5 no-print">
+                  <span className="text-[10px] font-bold text-sky-700">
+                    {portalSource} • {band.certifiedAt}
+                  </span>
+                  <GlassButton3D
+                    variant="blue"
+                    disabled={downloading}
+                    onClick={handleDownloadPdf}
+                    className="px-4 py-1.5 text-[11px]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{downloading ? 'Rendering PDF...' : 'Export Official PDF'}</span>
+                  </GlassButton3D>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+
       {/* Executive AI Suggestion Narrative + Activity Description */}
       <div className="grid lg:grid-cols-2 gap-4">
-        <div className="p-5 rounded-2xl bg-sky-50/65 border border-sky-200/80 space-y-2">
+        <div className="p-5 rounded-2xl bg-sky-50/70 border border-sky-200/80 border-l-4 border-l-[#1CB0F6] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-sky-800">
               AI Executive Assessment
@@ -768,7 +1110,7 @@ export default function AIStudentBriefCard({
           </p>
         </div>
 
-        <div className="p-5 rounded-2xl bg-emerald-50/55 border border-emerald-200/80 space-y-2">
+        <div className="p-5 rounded-2xl bg-emerald-50/60 border border-emerald-200/80 border-l-4 border-l-[#58CC02] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-emerald-800">
               Detailed Activity Summary
@@ -837,28 +1179,44 @@ export default function AIStudentBriefCard({
             return (
               <div
                 key={tier.level}
-                className="px-3 py-2 rounded-xl bg-white border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex items-center justify-between gap-2"
+                className="px-3 py-2.5 rounded-xl bg-white border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-1.5"
               >
-                <div className="min-w-0">
-                  <div className="text-[11px] font-bold text-slate-800 truncate">{tier.label}</div>
-                  <div className="text-[10px] font-medium text-slate-400">
-                    {masteredInTier}/{tierGames.length} mastered
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-slate-800 truncate">{tier.label}</div>
+                    <div className="text-[10px] font-medium text-slate-400">
+                      {masteredInTier}/{tierGames.length} mastered
+                    </div>
                   </div>
+                  <span
+                    className={`font-[var(--font-display)] font-bold text-sm tabular-nums shrink-0 ${
+                      tierAvg >= 7
+                        ? 'text-emerald-700'
+                        : tierAvg >= 4
+                        ? 'text-sky-700'
+                        : tierAvg > 0
+                        ? 'text-amber-700'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {tierAvg.toFixed(1)}
+                    <span className="text-[9px] font-mono text-slate-400">/10</span>
+                  </span>
                 </div>
-                <span
-                  className={`font-[var(--font-display)] font-bold text-sm tabular-nums shrink-0 ${
-                    tierAvg >= 7
-                      ? 'text-emerald-700'
-                      : tierAvg >= 4
-                      ? 'text-sky-700'
-                      : tierAvg > 0
-                      ? 'text-amber-700'
-                      : 'text-slate-400'
-                  }`}
-                >
-                  {tierAvg.toFixed(1)}
-                  <span className="text-[9px] font-mono text-slate-400">/10</span>
-                </span>
+                <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${
+                      tierAvg >= 7
+                        ? 'bg-emerald-500'
+                        : tierAvg >= 4
+                        ? 'bg-[#1CB0F6]'
+                        : tierAvg > 0
+                        ? 'bg-amber-500'
+                        : 'bg-slate-300'
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(4, tierAvg * 10))}%` }}
+                  />
+                </div>
               </div>
             )
           })}
@@ -869,43 +1227,59 @@ export default function AIStudentBriefCard({
             {previewReport.gameMarks.map((gm) => (
               <div
                 key={gm.gameId}
-                className={`p-3 rounded-2xl border flex items-center justify-between gap-2.5 text-xs ${
+                className={`p-3 rounded-2xl border space-y-2 text-xs transition-all hover:shadow-sm ${
                   gm.status === 'Mastered'
                     ? 'bg-emerald-50/70 border-emerald-200/80'
                     : gm.status === 'Active'
                     ? 'bg-sky-50/70 border-sky-200/80'
                     : gm.status === 'Assigned'
                     ? 'bg-amber-50/60 border-amber-200/80'
-                    : 'bg-slate-50/80 border-slate-200/70 opacity-80'
+                    : 'bg-slate-50/80 border-slate-200/70 opacity-85'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="text-xl shrink-0">{gm.icon}</span>
-                  <div className="min-w-0">
-                    <div className="font-[var(--font-display)] font-bold text-slate-900 truncate">
-                      {gm.gameName}
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-xl shrink-0">{gm.icon}</span>
+                    <div className="min-w-0">
+                      <div className="font-[var(--font-display)] font-bold text-slate-900 truncate">
+                        {gm.gameName}
+                      </div>
+                      <div className="text-[10px] font-semibold text-slate-500">
+                        L{gm.level} • {gm.difficultyTierLabel} • {gm.status}
+                      </div>
                     </div>
-                    <div className="text-[10px] font-semibold text-slate-500">
-                      L{gm.level} • {gm.difficultyTierLabel} • {gm.status}
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div
+                      className={`font-[var(--font-display)] font-bold text-base tabular-nums ${
+                        gm.markOutOf10 >= 7
+                          ? 'text-emerald-700'
+                          : gm.markOutOf10 >= 4
+                          ? 'text-sky-700'
+                          : gm.markOutOf10 > 0
+                          ? 'text-amber-700'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {gm.markOutOf10.toFixed(1)}
+                      <span className="text-[10px] font-mono text-slate-400">/10</span>
                     </div>
                   </div>
                 </div>
-
-                <div className="text-right shrink-0">
+                <div className="h-1.5 w-full rounded-full bg-white/90 border border-slate-200/50 overflow-hidden">
                   <div
-                    className={`font-[var(--font-display)] font-bold text-base tabular-nums ${
+                    className={`h-full rounded-full ${
                       gm.markOutOf10 >= 7
-                        ? 'text-emerald-700'
+                        ? 'bg-emerald-500'
                         : gm.markOutOf10 >= 4
-                        ? 'text-sky-700'
+                        ? 'bg-[#1CB0F6]'
                         : gm.markOutOf10 > 0
-                        ? 'text-amber-700'
-                        : 'text-slate-400'
+                        ? 'bg-amber-500'
+                        : 'bg-slate-300'
                     }`}
-                  >
-                    {gm.markOutOf10.toFixed(1)}
-                    <span className="text-[10px] font-mono text-slate-400">/10</span>
-                  </div>
+                    style={{ width: `${Math.min(100, Math.max(0, gm.markOutOf10 * 10))}%` }}
+                  />
                 </div>
               </div>
             ))}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import NutmegMascot from './NutmegMascot'
 
 export type Squirrel3DAction =
@@ -16,13 +17,35 @@ export type Squirrel3DAction =
   | 'hide'
   | 'peek'
 
+export type NutmegAccessory = 'none' | 'crown' | 'beret' | 'scarf'
+
 interface Nutmeg3DProps {
   action?: Squirrel3DAction
   facingLeft?: boolean
   calmMode?: boolean
   sizePx?: number
+  accessory?: NutmegAccessory
+  heartBurstTick?: number
   className?: string
   onClick?: () => void
+}
+
+function createHeartParticleGeo(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape()
+  s.moveTo(0, -0.04)
+  s.bezierCurveTo(0.05, -0.01, 0.065, 0.045, 0.032, 0.055)
+  s.bezierCurveTo(0.01, 0.06, 0, 0.035, 0, 0.025)
+  s.bezierCurveTo(0, 0.035, -0.01, 0.06, -0.032, 0.055)
+  s.bezierCurveTo(-0.065, 0.045, -0.05, -0.01, 0, -0.04)
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth: 0.02,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.006,
+    bevelSegments: 4,
+  })
+  g.center()
+  return g
 }
 
 function createShadowTexture(): THREE.CanvasTexture {
@@ -173,6 +196,8 @@ export default function Nutmeg3D({
   facingLeft = false,
   calmMode = false,
   sizePx = 156,
+  accessory = 'none',
+  heartBurstTick = 0,
   className = '',
   onClick,
 }: Nutmeg3DProps) {
@@ -182,7 +207,9 @@ export default function Nutmeg3D({
   const actionRef = useRef<Squirrel3DAction>(action)
   const facingLeftRef = useRef<boolean>(facingLeft)
   const calmRef = useRef<boolean>(calmMode)
+  const accessoryRef = useRef<NutmegAccessory>(accessory)
   const flipStartRef = useRef<number>(0)
+  const spawnHeartsRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (action === 'flip' && actionRef.current !== 'flip') {
@@ -198,6 +225,14 @@ export default function Nutmeg3D({
   useEffect(() => {
     calmRef.current = calmMode
   }, [calmMode])
+
+  useEffect(() => {
+    accessoryRef.current = accessory
+  }, [accessory])
+
+  useEffect(() => {
+    if (heartBurstTick > 0) spawnHeartsRef.current?.()
+  }, [heartBurstTick])
 
   useEffect(() => {
     const container = mountRef.current
@@ -221,11 +256,15 @@ export default function Nutmeg3D({
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
+    const pmremGenerator = new THREE.PMREMGenerator(renderer)
+    pmremGenerator.compileEquirectangularShader()
+    const roomEnv = new RoomEnvironment()
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04)
     const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 30)
     camera.position.set(0, 1.24, 4.35)
     camera.lookAt(0, 1.1, 0)
 
-    // Bright Toybox Studio 3-Point Lighting (clean candy warmth + soft rim highlight)
+    // Original Bright Toybox Studio 3-Point Lighting (without RoomEnvironment flooding fur)
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0xfdba74, 1.5)
     scene.add(hemiLight)
 
@@ -241,7 +280,7 @@ export default function Nutmeg3D({
     warmBounce.position.set(0.2, 0.25, 2.2)
     scene.add(warmBounce)
 
-    // Warm Honey-Tangerine Plush Cartoon Pelt Textures
+    // Original Warm Honey-Tangerine Plush Cartoon Pelt Textures
     const mainPeltTex = createPlushFurTextures('#f07324', '#ffb15e', '#c2410c')
     const headPeltTex = createPlushFurTextures('#f57e2d', '#ffc078', '#c94a12')
     const dorsalTex = createPlushFurTextures('#b84514', '#ea580c', '#7c2d12')
@@ -249,7 +288,7 @@ export default function Nutmeg3D({
     const tailPeltTex = createPlushFurTextures('#ec681e', '#ffc278', '#9a3412')
     const capTex = createAcornCapTextures()
 
-    // Velvety Stylized Plush Materials (soft sheen + warm subtle bounce glow)
+    // Original Velvety Stylized Plush Materials
     const furMainMat = new THREE.MeshPhysicalMaterial({
       map: mainPeltTex.map,
       bumpMap: mainPeltTex.bumpMap,
@@ -322,12 +361,16 @@ export default function Nutmeg3D({
       clearcoatRoughness: 0.08,
       emissive: new THREE.Color(0xe11d48),
       emissiveIntensity: 0.12,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.6,
     })
     const irisMat = new THREE.MeshStandardMaterial({ color: 0x3b1b0a, roughness: 0.15 })
     const pupilMat = new THREE.MeshPhysicalMaterial({
       color: 0x0b1020,
       roughness: 0.03,
       clearcoat: 1.0,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.75,
     })
     const lashMat = new THREE.MeshStandardMaterial({ color: 0x2c1205, roughness: 0.5 })
     const browMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.7 })
@@ -492,6 +535,83 @@ export default function Nutmeg3D({
     toothMesh.scale.set(1.15, 1.0, 0.55)
     teethGroup.add(toothMesh)
     headPivot.add(teethGroup)
+
+    // ─── Live 3D Wardrobe Accessories for Nutmeg ───
+    const accGoldMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffd028,
+      metalness: 0.45,
+      roughness: 0.14,
+      clearcoat: 1.0,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.9,
+    })
+    const accGemMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0284c7,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.25,
+      roughness: 0.06,
+      clearcoat: 1.0,
+      envMap: envTarget.texture,
+      envMapIntensity: 0.95,
+    })
+    const accCrimsonMat = new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      roughness: 0.62,
+    })
+
+    const crownGroup = new THREE.Group()
+    crownGroup.position.set(0, 0.58, 0.02)
+    crownGroup.rotation.x = -0.1
+    const crownBand = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.032, 12, 28), accGoldMat)
+    crownBand.rotation.x = Math.PI / 2
+    crownGroup.add(crownBand)
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2
+      const peak = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.13, 12), accGoldMat)
+      peak.position.set(Math.sin(a) * 0.165, 0.07, Math.cos(a) * 0.165)
+      crownGroup.add(peak)
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 10), i === 0 ? accGemMat : accGoldMat)
+      tip.position.set(Math.sin(a) * 0.165, 0.14, Math.cos(a) * 0.165)
+      crownGroup.add(tip)
+    }
+    crownGroup.visible = accessory === 'crown'
+    headPivot.add(crownGroup)
+
+    const beretGroup = new THREE.Group()
+    beretGroup.position.set(0.04, 0.56, 0.0)
+    beretGroup.rotation.set(-0.08, 0, -0.22)
+    const beretMat = new THREE.MeshPhysicalMaterial({
+      color: 0x10b981,
+      roughness: 0.65,
+      sheen: 0.85,
+      sheenColor: new THREE.Color(0xa7f3d0),
+    })
+    const beretCap = new THREE.Mesh(new THREE.SphereGeometry(0.29, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.58), beretMat)
+    beretCap.scale.set(1.08, 0.52, 1.05)
+    beretGroup.add(beretCap)
+    const beretRim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.028, 10, 24), accGoldMat)
+    beretRim.rotation.x = Math.PI / 2
+    beretGroup.add(beretRim)
+    const beretStem = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.06, 6, 8), acornCapMat)
+    beretStem.position.set(0, 0.15, 0)
+    beretGroup.add(beretStem)
+    beretGroup.visible = accessory === 'beret'
+    headPivot.add(beretGroup)
+
+    const scarfGroup = new THREE.Group()
+    scarfGroup.position.set(0, 0.34, 0.04)
+    const scarfCollar = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.052, 12, 26), accCrimsonMat)
+    scarfCollar.rotation.x = Math.PI / 2 + 0.18
+    scarfGroup.add(scarfCollar)
+    const scarfTail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.045), accCrimsonMat)
+    scarfTail.position.set(0.11, -0.14, 0.26)
+    scarfTail.rotation.set(-0.22, 0, -0.18)
+    scarfGroup.add(scarfTail)
+    const scarfPin = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 12), accGoldMat)
+    scarfPin.position.set(0.1, -0.02, 0.28)
+    scarfGroup.add(scarfPin)
+    scarfGroup.visible = accessory === 'scarf'
+    torsoGroup.add(scarfGroup)
 
     // Cute Curved Cartoon Whiskers (3 per cheek)
     const whiskerGroupL = new THREE.Group()
@@ -785,24 +905,30 @@ export default function Nutmeg3D({
     })
     scene.add(bushGroup)
 
-    // Floating Pastel Sparkles & Magic Dust
+    // Floating Pastel Sparkles, Magic Dust & 3D Hearts
     const particles: { mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number }[] = []
     const particleGeo = new THREE.OctahedronGeometry(0.052, 0)
-    const spawnParticle = (color: number, x: number, y: number, z: number, vyBoost = 0.025) => {
-      if (particles.length > 18 || calmRef.current) return
+    const heartGeo = createHeartParticleGeo()
+    const spawnParticle = (color: number, x: number, y: number, z: number, vyBoost = 0.025, useHeart = false) => {
+      if (particles.length > 22 || calmRef.current) return
       const m = new THREE.Mesh(
-        particleGeo,
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92 })
+        useHeart ? heartGeo : particleGeo,
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.94, side: THREE.DoubleSide })
       )
       m.position.set(x, y, z)
       scene.add(m)
       particles.push({
         mesh: m,
-        vx: (Math.random() - 0.5) * 0.032,
-        vy: vyBoost + Math.random() * 0.02,
+        vx: (Math.random() - 0.5) * 0.034,
+        vy: vyBoost + Math.random() * 0.022,
         vz: (Math.random() - 0.5) * 0.025,
         life: 1.0,
       })
+    }
+    spawnHeartsRef.current = () => {
+      for (let i = 0; i < 6; i++) {
+        spawnParticle(i % 2 === 0 ? 0xfb7185 : 0xfbbf24, (Math.random() - 0.5) * 0.55, 1.35, 0.35, 0.026, i % 2 === 0)
+      }
     }
 
     const pointerTarget = { x: 0, y: 0 }
@@ -897,6 +1023,10 @@ export default function Nutmeg3D({
       acornGroup.visible = curAction === 'nibble'
       starBeacon.visible = curAction === 'guide'
       teethGroup.scale.y = curAction === 'nibble' || curAction === 'cheer' ? 1.2 : 0.9
+      const curAcc = accessoryRef.current
+      crownGroup.visible = curAcc === 'crown'
+      beretGroup.visible = curAcc === 'beret'
+      scarfGroup.visible = curAcc === 'scarf'
 
       let rootY = 0
       let rootRotX = 0
@@ -1151,6 +1281,11 @@ export default function Nutmeg3D({
         capTex.bumpMap,
         shadowTex,
       ].forEach((tx) => tx.dispose())
+      particleGeo.dispose()
+      heartGeo.dispose()
+      envTarget.dispose()
+      roomEnv.dispose()
+      pmremGenerator.dispose()
       renderer.dispose()
       container.innerHTML = ''
     }

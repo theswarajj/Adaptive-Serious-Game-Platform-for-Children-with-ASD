@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, lazy, Suspense } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -29,6 +29,12 @@ import {
   Camera,
   Mic,
   Box,
+  Search,
+  Award,
+  ShieldCheck,
+  Copy,
+  Check,
+  Scale,
 } from 'lucide-react'
 import { getAccountProfileKey, useAuthStore } from '../store/authStore'
 import { useSensoryStore } from '../store/sensoryStore'
@@ -37,13 +43,18 @@ import SlideDrawer from '../components/SlideDrawer'
 import UserAvatar from '../components/UserAvatar'
 import ProfileSettingsModal from '../components/ProfileSettingsModal'
 import AIStudentBriefCard from '../components/AIStudentBriefCard'
+import TeacherBandWeightsEditor from '../components/TeacherBandWeightsEditor'
 import {
   AmbientAuroraBg,
   AnimatedCounter,
   FloatingPageDock,
   GlassButton3D,
+  RadialProgressRing,
   SpotlightGlassCard,
+  TiltCard3D,
 } from '../components/PremiumMotion'
+
+const Teacher3DStage = lazy(() => import('../components/Teacher3DStage'))
 import { SkillRadarChart, SegmentedRating } from '../components/SkillRadarChart'
 import { playTapSound, playFilterSelectSound, playSuccessChime } from '../utils/soundFx'
 import {
@@ -265,7 +276,7 @@ export const GAME_ENHANCED_META: Record<string, { domain: string; domainIcon: st
   },
 }
 
-type TabType = 'overview' | 'ranking' | 'curriculum' | 'students' | 'parents' | 'security' | 'observations' | 'messages' | 'report'
+type TabType = 'overview' | 'ranking' | 'curriculum' | 'students' | 'parents' | 'security' | 'observations' | 'messages' | 'weights' | 'report'
 
 export default function TeacherDashboard() {
   const {
@@ -274,15 +285,20 @@ export default function TeacherDashboard() {
     userId,
     username,
     profiles,
+    bandCertificates,
     schoolName: globalSchoolName,
     teacherName: globalTeacherName,
     updateAccountProfile,
+    addUploadedStudentRecord,
   } = useAuthStore()
   const calmMode = useSensoryStore((s) => s.calmMode)
   const navigate = useNavigate()
 
   const [teacherProfile, setTeacherProfile] = useState<any>(null)
   const [showTeacherProfileModal, setShowTeacherProfileModal] = useState(false)
+  const [studentQuickQuery, setStudentQuickQuery] = useState('')
+  const [cohortTierFilter, setCohortTierFilter] = useState<'all' | 'Thriving' | 'Steady Growth' | 'Special Care Focus'>('all')
+  const [copiedCredId, setCopiedCredId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<TabType>('overview')
   const [studentSubView, setStudentSubView] = useState<'profiles' | 'cohort'>('profiles')
   const [curriculumSubView, setCurriculumSubView] = useState<'catalog' | 'sequence'>('catalog')
@@ -751,11 +767,24 @@ export default function TeacherDashboard() {
   const handleSubmitObservation = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!obsForm.notes.trim()) return
+    const targetStuId = obsForm.student_id || selectedStudentId
     await apiAddTeacherObservation(obsForm)
+    addUploadedStudentRecord(targetStuId, {
+      id: `obs-t-${Date.now()}`,
+      studentId: targetStuId,
+      source: 'Educator',
+      date: new Date().toISOString().slice(0, 10),
+      attention_rating: obsForm.attention_rating,
+      emotional_regulation: obsForm.emotional_regulation,
+      peer_interaction: obsForm.peer_interaction,
+      motor_skills: obsForm.motor_skills,
+      strategies_used: obsForm.strategies_used,
+      notes: obsForm.notes.trim(),
+    })
     playSuccessChime()
-    setObsSavedMessage('Classroom observation saved.')
+    setObsSavedMessage('Classroom observation saved & included in Band calculation.')
     setObsForm({
-      student_id: selectedStudentId,
+      student_id: targetStuId,
       attention_rating: 4,
       emotional_regulation: 4,
       peer_interaction: 3,
@@ -764,7 +793,7 @@ export default function TeacherDashboard() {
       strategies_used: '',
       notes: '',
     })
-    await loadStudentDetail(selectedStudentId)
+    await loadStudentDetail(targetStuId)
     await loadDashboard()
     window.setTimeout(() => setObsSavedMessage(null), 3500)
   }
@@ -990,6 +1019,7 @@ export default function TeacherDashboard() {
     { id: 'observations' as TabType, label: 'Notes', icon: <ClipboardList className="w-3.5 h-3.5" /> },
     { id: 'parents' as TabType, label: 'Families', icon: <HeartHandshake className="w-3.5 h-3.5" /> },
     { id: 'messages' as TabType, label: 'Chat', icon: <MessageSquare className="w-3.5 h-3.5" />, dot: stats.unread_messages_count > 0 },
+    { id: 'weights' as TabType, label: 'Weights', icon: <Scale className="w-3.5 h-3.5" /> },
   ]
 
   return (
@@ -1173,7 +1203,108 @@ export default function TeacherDashboard() {
       </div>
 
       {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-7 relative z-10">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 relative z-10 space-y-5">
+        {!loading && students.length > 0 && (() => {
+          const focusId = selectedStudentId || students[0]?.id
+          const activeFocusStu = students.find((s) => s.id === focusId) || students[0]
+          const focusCustom = profiles[getAccountProfileKey('kid', undefined, activeFocusStu.id)]
+          const focusAvatar = focusCustom?.avatar || activeFocusStu.avatar
+          const focusName = focusCustom?.displayName || activeFocusStu.full_name
+          return (
+            <div className="glass-surface px-4 py-2.5 rounded-2xl flex flex-wrap items-center justify-between gap-3 border border-white/80 shadow-sm">
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 sm:pb-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0 mr-1">
+                  Active Learner:
+                </span>
+                {students.map((stu) => {
+                  const sCustom = profiles[getAccountProfileKey('kid', undefined, stu.id)]
+                  const sName = sCustom?.displayName || stu.full_name
+                  const sAvatar = sCustom?.avatar || stu.avatar
+                  const isAct = stu.id === activeFocusStu.id
+                  return (
+                    <button
+                      key={stu.id}
+                      type="button"
+                      onClick={() => {
+                        playFilterSelectSound()
+                        setSelectedStudentId(stu.id)
+                        setCurriculumStudentId(stu.id)
+                        loadStudentDetail(stu.id)
+                        loadCurriculumAssignments(stu.id)
+                        if (activeTab === 'report') loadReport(stu.id)
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-2 shrink-0 cursor-pointer transition-all ${
+                        isAct
+                          ? 'border-[#1CB0F6] bg-sky-50 text-sky-950 shadow-sm'
+                          : 'border-slate-200/70 bg-white/75 text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      <UserAvatar avatar={sAvatar} name={sName} size="xs" />
+                      <span>{sName.split(' ')[0]}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                <span className="hidden xl:inline-flex items-center gap-1.5 text-slate-500 mr-1">
+                  <UserAvatar avatar={focusAvatar} name={focusName} size="xs" />
+                  <span>{focusName}:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadStudentDetail(activeFocusStu.id)
+                    setStudentSubView('profiles')
+                    switchTeacherTab('students')
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200/70 cursor-pointer transition-colors"
+                >
+                  360°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurriculumStudentId(activeFocusStu.id)
+                    switchTeacherTab('curriculum')
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200/70 cursor-pointer transition-colors"
+                >
+                  Quests
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setObsForm((p) => ({ ...p, student_id: activeFocusStu.id }))
+                    switchTeacherTab('observations')
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/70 cursor-pointer transition-colors"
+                >
+                  + Note
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStudentId(activeFocusStu.id)
+                    loadMessages(activeFocusStu.id)
+                    switchTeacherTab('messages')
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200/70 cursor-pointer transition-colors"
+                >
+                  Message
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loadReport(activeFocusStu.id)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/70 cursor-pointer transition-colors"
+                >
+                  Certify PDF
+                </button>
+              </div>
+            </div>
+          )
+        })()}
+
         {loading ? (
           <div className="space-y-6">
             <SkeletonStatsGrid count={4} />
@@ -1191,6 +1322,53 @@ export default function TeacherDashboard() {
               {/* TAB 1: OVERVIEW */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">
+                  {/* Spatial 3D Educator Command Center Hero */}
+                  <div className="p-6 sm:p-7 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-sky-950 text-white shadow-xl border border-indigo-400/25 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                    <div className="flex items-center gap-4 sm:gap-5">
+                      <UserAvatar avatar={teacherAvatar} name={teacherDisplayName} size="lg" />
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
+                            Lead Special Educator
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white/10 text-sky-200 border border-white/15">
+                            {students.length} Learners Active
+                          </span>
+                        </div>
+                        <h1 className="font-[var(--font-display)] font-bold text-2xl sm:text-3xl tracking-tight">
+                          Welcome back, {teacherDisplayName.split('(')[0].trim()}
+                        </h1>
+                        <p className="text-xs sm:text-sm text-indigo-200/90 font-medium">
+                          {teacherSchoolName} • {teacherRoomName}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 pt-2">
+                          <GlassButton3D variant="blue" onClick={() => switchTeacherTab('curriculum')} className="px-3.5 py-2 text-xs">
+                            <Gamepad2 className="w-3.5 h-3.5" /> Assign Quests
+                          </GlassButton3D>
+                          <GlassButton3D variant="green" onClick={() => setShowAddStudentModal(true)} className="px-3.5 py-2 text-xs">
+                            <Plus className="w-3.5 h-3.5" /> Add Student
+                          </GlassButton3D>
+                          <GlassButton3D variant="amber" onClick={() => switchTeacherTab('observations')} className="px-3.5 py-2 text-xs">
+                            <ClipboardList className="w-3.5 h-3.5" /> Log Note
+                          </GlassButton3D>
+                          <GlassButton3D
+                            variant="frosted"
+                            onClick={() => loadReport(selectedStudentId || students[0]?.id || 'STU-1001')}
+                            className="px-3.5 py-2 text-xs"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-amber-500" /> Certify &amp; PDF
+                          </GlassButton3D>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="hidden lg:flex items-center justify-center shrink-0">
+                      <Suspense fallback={<div className="w-24 h-24 rounded-full bg-white/10" />}>
+                        <Teacher3DStage variant="compass" sizePx={108} ariaLabel="Educator Clinical 3D Compass" />
+                      </Suspense>
+                    </div>
+                  </div>
+
                   {/* 4 Crisp KPI Glass Stat Cards */}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     {[
@@ -1253,67 +1431,116 @@ export default function TeacherDashboard() {
 
                   {/* Classroom Snapshot */}
                   <div className="glass-surface-elevated p-6 space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div>
                         <h2 className="font-[var(--font-display)] font-bold text-xl text-slate-900">
                           Classroom Snapshot
                         </h2>
-                        <p className="text-xs text-slate-500">Jump to a learner&apos;s 360° profile or manage their questline.</p>
+                        <p className="text-xs text-slate-500">Jump straight to any learner&apos;s 360° profile, questline, or certified PDF report.</p>
                       </div>
-                      <GlassButton3D variant="frosted" onClick={() => switchTeacherTab('ranking')} className="px-4 py-2 text-xs self-start sm:self-auto">
-                        <Trophy className="w-3.5 h-3.5 text-[#FF9600]" />
-                        <span>Cohort Tiers</span>
-                      </GlassButton3D>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={studentQuickQuery}
+                            onChange={(e) => setStudentQuickQuery(e.target.value)}
+                            placeholder="Filter learners..."
+                            aria-label="Filter learners by name or ID"
+                            className="pl-8 pr-3 py-2 rounded-xl border border-slate-200/90 bg-white/90 text-xs font-semibold text-slate-800 focus:border-[#1CB0F6] focus:outline-none w-44 sm:w-52"
+                          />
+                        </div>
+                        <GlassButton3D variant="frosted" onClick={() => switchTeacherTab('ranking')} className="px-4 py-2 text-xs">
+                          <Trophy className="w-3.5 h-3.5 text-[#FF9600]" />
+                          <span>Cohort Tiers</span>
+                        </GlassButton3D>
+                      </div>
                     </div>
 
                     <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {students.map((stu) => {
-                        const pct = Math.round((stu.confidence_score || 0.8) * 100)
-                        return (
-                          <div key={stu.id} className="p-4 rounded-2xl bg-white/85 border border-slate-200/80 space-y-3">
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-3">
-                                <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200/80 flex items-center justify-center text-2xl">
-                                  {stu.avatar === 'girl-1' ? '👧' : '👦'}
-                                </div>
-                                <div>
-                                  <div className="font-[var(--font-display)] font-bold text-sm text-slate-900">{stu.full_name}</div>
-                                  <div className="text-[11px] text-slate-500 tabular-nums">
-                                    Age {stu.age || 7} • {stu.sessions_count || 0} sessions
+                      {students
+                        .filter((stu) => {
+                          const q = studentQuickQuery.trim().toLowerCase()
+                          if (!q) return true
+                          return (
+                            (stu.full_name || '').toLowerCase().includes(q) ||
+                            (stu.id || '').toLowerCase().includes(q)
+                          )
+                        })
+                        .map((stu) => {
+                          const pct = Math.round((stu.confidence_score || 0.8) * 100)
+                          const stuAccKey = getAccountProfileKey('kid', undefined, stu.id)
+                          const customStu = profiles[stuAccKey]
+                          const stuName = customStu?.displayName || stu.full_name
+                          const stuAvatar = customStu?.avatar || stu.avatar
+                          const certBand = bandCertificates[stu.id]?.teacherFinalBand ?? stu.band_certificate?.teacher_final_band
+
+                          return (
+                            <TiltCard3D
+                              key={stu.id}
+                              intensity={4}
+                              glowColor="rgba(28, 176, 246, 0.14)"
+                              className="p-4 rounded-2xl bg-white/90 border border-slate-200/80 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <UserAvatar avatar={stuAvatar} name={stuName} size="md" />
+                                  <div className="min-w-0">
+                                    <div className="font-[var(--font-display)] font-bold text-sm text-slate-900 truncate">
+                                      {stuName}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 tabular-nums flex items-center gap-1.5 flex-wrap">
+                                      <span>Age {stu.age || 7}</span>
+                                      <span>•</span>
+                                      <span>{stu.sessions_count || 0} sessions</span>
+                                      {certBand != null && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold text-[10px]">
+                                          <Award className="w-2.5 h-2.5" />
+                                          {Number(certBand).toFixed(1)}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
                                 </div>
+                                <RadialProgressRing percent={pct} size={46} strokeWidth={4} colorHex="#58CC02">
+                                  <span className="text-[10px] font-black text-emerald-800 tabular-nums">{pct}%</span>
+                                </RadialProgressRing>
                               </div>
-                              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/12 text-emerald-800 tabular-nums">
-                                {pct}%
-                              </span>
-                            </div>
 
-                            <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                              <GlassButton3D
-                                variant="blue"
-                                onClick={() => {
-                                  loadStudentDetail(stu.id)
-                                  setStudentSubView('profiles')
-                                  switchTeacherTab('students')
-                                }}
-                                className="flex-1 py-2 text-xs"
-                              >
-                                360° Profile
-                              </GlassButton3D>
-                              <GlassButton3D
-                                variant="frosted"
-                                onClick={() => {
-                                  setCurriculumStudentId(stu.id)
-                                  switchTeacherTab('curriculum')
-                                }}
-                                className="px-3 py-2 text-xs"
-                              >
-                                Quests
-                              </GlassButton3D>
-                            </div>
-                          </div>
-                        )
-                      })}
+                              <div className="flex items-center gap-1.5 pt-2 border-t border-slate-100">
+                                <GlassButton3D
+                                  variant="blue"
+                                  onClick={() => {
+                                    loadStudentDetail(stu.id)
+                                    setStudentSubView('profiles')
+                                    switchTeacherTab('students')
+                                  }}
+                                  className="flex-1 py-2 text-xs"
+                                >
+                                  360° Profile
+                                </GlassButton3D>
+                                <GlassButton3D
+                                  variant="frosted"
+                                  onClick={() => {
+                                    setCurriculumStudentId(stu.id)
+                                    switchTeacherTab('curriculum')
+                                  }}
+                                  className="px-2.5 py-2 text-xs"
+                                >
+                                  Quests
+                                </GlassButton3D>
+                                <GlassButton3D
+                                  variant="amber"
+                                  onClick={() => loadReport(stu.id)}
+                                  title="Open Student Report & Certified PDF"
+                                  className="px-2.5 py-2 text-xs"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                </GlassButton3D>
+                              </div>
+                            </TiltCard3D>
+                          )
+                        })}
                     </div>
                   </div>
 
@@ -1464,13 +1691,20 @@ export default function TeacherDashboard() {
                 <div className="space-y-5">
                   <div className="glass-surface-elevated p-6 space-y-4">
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      <div>
-                        <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900">
-                          Curriculum Manager
-                        </h2>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Assign quests by level, then order step-by-step progression.
-                        </p>
+                      <div className="flex items-center gap-3.5">
+                        <div className="hidden sm:flex items-center justify-center shrink-0 -my-2">
+                          <Suspense fallback={<div className="w-16 h-16" />}>
+                            <Teacher3DStage variant="cube" sizePx={78} ariaLabel="3D 5-Level Curriculum Helix" />
+                          </Suspense>
+                        </div>
+                        <div>
+                          <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900">
+                            Curriculum Manager
+                          </h2>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Assign quests across 5 developmental levels, then arrange sequential progression.
+                          </p>
+                        </div>
                       </div>
 
                       <FloatingPageDock<string>
@@ -1625,27 +1859,35 @@ export default function TeacherDashboard() {
                         .map((lvl) => {
                           const levelGames = GAME_CATALOGUE.filter((g) => g.level === lvl)
                           const lvlInfo = LEVEL_INFO[lvl]
+                          const assignedCountInLevel = levelGames.filter((g) =>
+                            curriculumAssignments.some((a) => a.game_id === g.id)
+                          ).length
                           return (
                             <div key={lvl} className="glass-surface-elevated p-5 sm:p-6 space-y-4">
                               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/70">
-                                <span
-                                  className="px-3 py-1 rounded-full text-xs font-bold text-white"
-                                  style={{ backgroundColor: lvlInfo?.color || '#1CB0F6' }}
-                                >
-                                  Level {lvl}: {lvlInfo?.name}
-                                </span>
+                                <div className="flex items-center gap-2.5 flex-wrap">
+                                  <span
+                                    className="px-3 py-1 rounded-full text-xs font-bold text-white shadow-sm"
+                                    style={{ backgroundColor: lvlInfo?.color || '#1CB0F6' }}
+                                  >
+                                    Level {lvl}: {lvlInfo?.name}
+                                  </span>
+                                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-slate-100 text-slate-700">
+                                    {assignedCountInLevel}/{levelGames.length} assigned
+                                  </span>
+                                </div>
                                 <div className="flex items-center gap-2">
                                   <button
                                     type="button"
                                     onClick={() => handleSelectAllInLevel(lvl)}
-                                    className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 cursor-pointer"
+                                    className="px-3 py-1 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/70 cursor-pointer transition-colors"
                                   >
-                                    Select All
+                                    + Select All
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => handleUnselectAllInLevel(lvl)}
-                                    className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-600 cursor-pointer"
+                                    className="px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer transition-colors"
                                   >
                                     Clear
                                   </button>
@@ -1659,15 +1901,23 @@ export default function TeacherDashboard() {
                                   const meta = GAME_ENHANCED_META[game.id]
 
                                   return (
-                                    <div
+                                    <TiltCard3D
                                       key={game.id}
+                                      intensity={3.5}
+                                      glowColor={isAssigned ? 'rgba(88, 204, 2, 0.16)' : 'rgba(28, 176, 246, 0.14)'}
                                       className={`p-4 rounded-2xl border-2 flex flex-col justify-between gap-3 transition-all ${
-                                        isAssigned ? 'border-[#58CC02] bg-emerald-50/40' : 'border-slate-200/80 bg-white/85'
+                                        isAssigned ? 'border-[#58CC02] bg-emerald-50/45 shadow-sm' : 'border-slate-200/80 bg-white/90'
                                       }`}
                                     >
                                       <div className="space-y-2">
                                         <div className="flex items-center justify-between gap-2">
-                                          <span className="text-[11px] font-bold text-slate-500">
+                                          <span
+                                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                              isAssigned
+                                                ? 'bg-emerald-100 text-emerald-800'
+                                                : 'bg-slate-100 text-slate-600'
+                                            }`}
+                                          >
                                             {isAssigned ? `Assigned #${assignedMatch.sequence_order || '•'}` : meta?.domain}
                                           </span>
                                           <div className="flex items-center gap-1 text-slate-400">
@@ -1685,6 +1935,35 @@ export default function TeacherDashboard() {
                                         </div>
 
                                         <p className="text-xs text-slate-600 line-clamp-2">{meta?.shortDesc || game.description}</p>
+
+                                        {isAssigned && (
+                                          <div className="flex items-center justify-between gap-1.5 pt-1">
+                                            <span className="text-[10px] font-bold text-slate-500 uppercase">Difficulty:</span>
+                                            <div className="inline-flex rounded-xl bg-white/90 border border-slate-200 p-0.5 gap-0.5">
+                                              {(['easy', 'medium', 'hard'] as const).map((diff) => {
+                                                const activeDiff = (assignedMatch.difficulty || 'easy') === diff
+                                                return (
+                                                  <button
+                                                    key={diff}
+                                                    type="button"
+                                                    onClick={() => handleUpdateDifficulty(assignedMatch.id, diff)}
+                                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold capitalize cursor-pointer transition-all ${
+                                                      activeDiff
+                                                        ? diff === 'hard'
+                                                          ? 'bg-amber-500 text-white shadow-sm'
+                                                          : diff === 'medium'
+                                                          ? 'bg-[#1CB0F6] text-white shadow-sm'
+                                                          : 'bg-[#58CC02] text-white shadow-sm'
+                                                        : 'text-slate-500 hover:bg-slate-100'
+                                                    }`}
+                                                  >
+                                                    {diff === 'medium' ? 'Med' : diff}
+                                                  </button>
+                                                )
+                                              })}
+                                            </div>
+                                          </div>
+                                        )}
                                       </div>
 
                                       <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
@@ -1692,7 +1971,7 @@ export default function TeacherDashboard() {
                                           <button
                                             type="button"
                                             onClick={() => handleUnassignGameFromCurriculum(game.id, assignedMatch.id)}
-                                            className="flex-1 py-2 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 cursor-pointer"
+                                            className="flex-1 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer transition-colors"
                                           >
                                             Remove
                                           </button>
@@ -1714,7 +1993,7 @@ export default function TeacherDashboard() {
                                           <Play className="w-3 h-3 fill-current" /> Test
                                         </GlassButton3D>
                                       </div>
-                                    </div>
+                                    </TiltCard3D>
                                   )
                                 })}
                               </div>
@@ -1759,74 +2038,214 @@ export default function TeacherDashboard() {
                     </div>
                   </div>
 
-                  {activeTab === 'ranking' || studentSubView === 'cohort' ? (
-                    <div className="space-y-5">
-                      <div className="grid sm:grid-cols-3 gap-4">
-                        {[
-                          { label: 'High Independence', tier: 'Thriving', cls: 'text-emerald-700 bg-emerald-500/12' },
-                          { label: 'Steady Growth', tier: 'Steady Growth', cls: 'text-sky-700 bg-sky-500/12' },
-                          { label: 'Priority Care', tier: 'Special Care Focus', cls: 'text-rose-700 bg-rose-500/12' },
-                        ].map((card) => (
-                          <div key={card.tier} className="glass-surface-elevated p-5 flex items-center justify-between">
-                            <span className={`px-3 py-1 rounded-full text-xs font-bold ${card.cls}`}>{card.label}</span>
-                            <span className="font-[var(--font-display)] font-bold text-3xl text-slate-900 tabular-nums">
-                              {(dashboardData?.class_cohort_ranking || []).filter((s: any) => s.cohort_tier === card.tier).length}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+                  {activeTab === 'ranking' || studentSubView === 'cohort' ? (() => {
+                    const cohortAll = dashboardData?.class_cohort_ranking || []
+                    const cohortFiltered =
+                      cohortTierFilter === 'all'
+                        ? cohortAll
+                        : cohortAll.filter((s: any) => s.cohort_tier === cohortTierFilter)
+                    const topThree = cohortAll.slice(0, 3)
 
-                      <div className="glass-surface-elevated p-5 overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead>
-                            <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider">
-                              <th className="pb-3 px-3">Rank</th>
-                              <th className="pb-3 px-3">Student</th>
-                              <th className="pb-3 px-3">Readiness</th>
-                              <th className="pb-3 px-3">Sessions</th>
-                              <th className="pb-3 px-3">Tier</th>
-                              <th className="pb-3 px-3 text-right">Profile</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {(dashboardData?.class_cohort_ranking || []).map((stu: any) => (
-                              <tr key={stu.student_id}>
-                                <td className="py-3.5 px-3 font-mono font-bold">#{stu.class_rank}</td>
-                                <td className="py-3.5 px-3 font-bold text-slate-900 flex items-center gap-2">
-                                  <span>{stu.avatar === 'girl-1' ? '👧' : '👦'}</span>
-                                  <span>{stu.full_name}</span>
-                                </td>
-                                <td className="py-3.5 px-3 font-bold tabular-nums">{stu.composite_score}%</td>
-                                <td className="py-3.5 px-3 text-slate-500 tabular-nums">{stu.sessions_played} sessions</td>
-                                <td className="py-3.5 px-3">
-                                  <span className="px-2.5 py-0.5 rounded-full bg-slate-100 font-bold text-slate-700">{stu.badge}</span>
-                                </td>
-                                <td className="py-3.5 px-3 text-right">
-                                  <GlassButton3D
-                                    variant="blue"
-                                    onClick={() => {
-                                      setSelectedStudentId(stu.student_id)
-                                      loadStudentDetail(stu.student_id)
-                                      setStudentSubView('profiles')
-                                      setActiveTab('students')
-                                    }}
-                                    className="px-3 py-1.5 text-xs"
-                                  >
-                                    Inspect
-                                  </GlassButton3D>
-                                </td>
-                              </tr>
+                    return (
+                      <div className="space-y-6">
+                        {/* 3D Championship Cohort Header */}
+                        <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-xl border border-amber-400/25 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                          <div className="flex items-center gap-4">
+                            <div className="shrink-0 -my-1">
+                              <Suspense fallback={<div className="w-[82px] h-[82px]" />}>
+                                <Teacher3DStage variant="prism" sizePx={82} ariaLabel="Cohort Readiness 3D Prism" />
+                              </Suspense>
+                            </div>
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-400/20 text-amber-200 border border-amber-400/35">
+                                <Trophy className="w-3 h-3" /> Classroom Tier Standing
+                              </span>
+                              <h3 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                                Cohort Progress Leaderboard
+                              </h3>
+                              <p className="text-xs text-indigo-200/90">
+                                Click any tier pill below to filter students, or inspect 360° telemetry and PDF reports in one tap.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              { id: 'all' as const, label: `All (${cohortAll.length})` },
+                              { id: 'Thriving' as const, label: 'High Independence' },
+                              { id: 'Steady Growth' as const, label: 'Steady Growth' },
+                              { id: 'Special Care Focus' as const, label: 'Priority Care' },
+                            ].map((pill) => (
+                              <button
+                                key={pill.id}
+                                type="button"
+                                onClick={() => {
+                                  playFilterSelectSound()
+                                  setCohortTierFilter(pill.id)
+                                }}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-all ${
+                                  cohortTierFilter === pill.id
+                                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                                    : 'bg-white/10 text-indigo-100 hover:bg-white/20'
+                                }`}
+                              >
+                                {pill.label}
+                              </button>
                             ))}
-                          </tbody>
-                        </table>
+                          </div>
+                        </div>
+
+                        {/* Top 3 3D Podium */}
+                        {topThree.length > 0 && (
+                          <div className="grid sm:grid-cols-3 gap-4">
+                            {topThree.map((stu: any, idx: number) => {
+                              const sCustom = profiles[getAccountProfileKey('kid', undefined, stu.student_id)]
+                              const sAvatar = sCustom?.avatar || stu.avatar
+                              const sName = sCustom?.displayName || stu.full_name
+                              const medalColors = [
+                                { border: 'border-amber-300', ring: '#F59E0B', badge: 'bg-amber-100 text-amber-800', label: '🥇 Rank #1' },
+                                { border: 'border-sky-200', ring: '#1CB0F6', badge: 'bg-sky-100 text-sky-800', label: '🥈 Rank #2' },
+                                { border: 'border-emerald-200', ring: '#58CC02', badge: 'bg-emerald-100 text-emerald-800', label: '🥉 Rank #3' },
+                              ][idx] || { border: 'border-slate-200', ring: '#6366F1', badge: 'bg-slate-100 text-slate-700', label: `#${stu.class_rank}` }
+
+                              return (
+                                <TiltCard3D
+                                  key={stu.student_id}
+                                  intensity={5}
+                                  glowColor={idx === 0 ? 'rgba(245, 158, 11, 0.18)' : 'rgba(28, 176, 246, 0.14)'}
+                                  className={`glass-surface-elevated p-5 border-2 ${medalColors.border} space-y-3`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${medalColors.badge}`}>
+                                      {medalColors.label}
+                                    </span>
+                                    <span className="text-[11px] font-mono text-slate-400">{stu.sessions_played} sessions</span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-3">
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      <UserAvatar avatar={sAvatar} name={sName} size="md" />
+                                      <div className="min-w-0">
+                                        <div className="font-[var(--font-display)] font-bold text-base text-slate-900 truncate">
+                                          {sName}
+                                        </div>
+                                        <div className="text-[11px] font-semibold text-slate-500">{stu.badge}</div>
+                                      </div>
+                                    </div>
+                                    <RadialProgressRing percent={Number(stu.composite_score) || 0} size={52} strokeWidth={5} colorHex={medalColors.ring}>
+                                      <span className="text-[11px] font-mono font-bold text-slate-800 tabular-nums">
+                                        {stu.composite_score}%
+                                      </span>
+                                    </RadialProgressRing>
+                                  </div>
+                                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                                    <GlassButton3D
+                                      variant="blue"
+                                      onClick={() => {
+                                        setSelectedStudentId(stu.student_id)
+                                        loadStudentDetail(stu.student_id)
+                                        setStudentSubView('profiles')
+                                        setActiveTab('students')
+                                      }}
+                                      className="flex-1 py-1.5 text-xs"
+                                    >
+                                      Inspect 360°
+                                    </GlassButton3D>
+                                    <GlassButton3D
+                                      variant="frosted"
+                                      onClick={() => loadReport(stu.student_id)}
+                                      className="px-3 py-1.5 text-xs"
+                                    >
+                                      <FileText className="w-3.5 h-3.5 text-amber-600" />
+                                    </GlassButton3D>
+                                  </div>
+                                </TiltCard3D>
+                              )
+                            })}
+                          </div>
+                        )}
+
+                        <div className="glass-surface-elevated p-5 overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider">
+                                <th className="pb-3 px-3">Rank</th>
+                                <th className="pb-3 px-3">Student</th>
+                                <th className="pb-3 px-3">Readiness</th>
+                                <th className="pb-3 px-3">Sessions</th>
+                                <th className="pb-3 px-3">Tier</th>
+                                <th className="pb-3 px-3 text-right">Quick Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {cohortFiltered.map((stu: any) => {
+                                const sCustom = profiles[getAccountProfileKey('kid', undefined, stu.student_id)]
+                                const sAvatar = sCustom?.avatar || stu.avatar
+                                const sName = sCustom?.displayName || stu.full_name
+                                const score = Math.max(0, Math.min(100, Number(stu.composite_score) || 0))
+                                return (
+                                  <tr key={stu.student_id} className="hover:bg-slate-50/70 transition-colors">
+                                    <td className="py-3.5 px-3 font-mono font-bold text-slate-700">#{stu.class_rank}</td>
+                                    <td className="py-3.5 px-3">
+                                      <div className="flex items-center gap-2.5 font-bold text-slate-900">
+                                        <UserAvatar avatar={sAvatar} name={sName} size="xs" />
+                                        <span>{sName}</span>
+                                      </div>
+                                    </td>
+                                    <td className="py-3.5 px-3">
+                                      <div className="flex items-center gap-2 min-w-[120px]">
+                                        <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+                                          <div
+                                            className="h-full rounded-full bg-gradient-to-r from-[#1CB0F6] to-[#58CC02]"
+                                            style={{ width: `${score}%` }}
+                                          />
+                                        </div>
+                                        <span className="font-mono font-bold text-slate-800 tabular-nums">{score}%</span>
+                                      </div>
+                                    </td>
+                                    <td className="py-3.5 px-3 text-slate-500 tabular-nums">{stu.sessions_played} sessions</td>
+                                    <td className="py-3.5 px-3">
+                                      <span className="px-2.5 py-0.5 rounded-full bg-slate-100 font-bold text-slate-700">{stu.badge}</span>
+                                    </td>
+                                    <td className="py-3.5 px-3 text-right">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <GlassButton3D
+                                          variant="blue"
+                                          onClick={() => {
+                                            setSelectedStudentId(stu.student_id)
+                                            loadStudentDetail(stu.student_id)
+                                            setStudentSubView('profiles')
+                                            setActiveTab('students')
+                                          }}
+                                          className="px-3 py-1.5 text-xs"
+                                        >
+                                          Inspect
+                                        </GlassButton3D>
+                                        <GlassButton3D
+                                          variant="frosted"
+                                          onClick={() => loadReport(stu.student_id)}
+                                          className="px-2.5 py-1.5 text-xs"
+                                        >
+                                          Report
+                                        </GlassButton3D>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
-                    </div>
-                  ) : (
+                    )
+                  })() : (
                     <div className="space-y-6">
                       {/* Student Selector Row */}
                       <div className="flex flex-wrap items-center gap-2.5">
                         {students.map((stu) => {
                           const isSel = selectedStudentId === stu.id
+                          const stuCustom = profiles[getAccountProfileKey('kid', undefined, stu.id)]
+                          const stuName = stuCustom?.displayName || stu.full_name
+                          const stuAvatar = stuCustom?.avatar || stu.avatar
                           return (
                             <button
                               key={stu.id}
@@ -1835,14 +2254,14 @@ export default function TeacherDashboard() {
                                 playFilterSelectSound()
                                 loadStudentDetail(stu.id)
                               }}
-                              className={`px-4 py-2.5 rounded-2xl border-2 flex items-center gap-2.5 text-xs font-bold cursor-pointer transition-all ${
+                              className={`px-3.5 py-2 rounded-2xl border-2 flex items-center gap-2.5 text-xs font-bold cursor-pointer transition-all ${
                                 isSel
-                                  ? 'border-[#1CB0F6] bg-white shadow-sm text-slate-900'
+                                  ? 'border-[#1CB0F6] bg-white shadow-sm text-slate-900 scale-[1.02]'
                                   : 'glass-pill text-slate-600 hover:bg-white'
                               }`}
                             >
-                              <span className="text-xl">{stu.avatar === 'girl-1' ? '👧' : '👦'}</span>
-                              <span>{stu.full_name}</span>
+                              <UserAvatar avatar={stuAvatar} name={stuName} size="xs" />
+                              <span>{stuName}</span>
                               <span className="font-mono text-[10px] text-slate-400">{stu.id}</span>
                             </button>
                           )
@@ -1912,6 +2331,11 @@ export default function TeacherDashboard() {
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2.5">
+                                <div className="hidden xl:flex items-center justify-center mr-1 -my-2">
+                                  <Suspense fallback={<div className="w-16 h-16" />}>
+                                    <Teacher3DStage variant="crest" sizePx={78} ariaLabel="Certified Student Credential Seal" />
+                                  </Suspense>
+                                </div>
                                 <GlassButton3D variant="blue" onClick={() => handleOpenEditStudent(selectedStudentDetail)} className="px-3.5 py-2 text-xs">
                                   <Pencil className="w-3.5 h-3.5" /> Edit IEP
                                 </GlassButton3D>
@@ -2090,102 +2514,178 @@ export default function TeacherDashboard() {
 
               {/* TAB 4: CLASSROOM OBSERVATIONS */}
               {activeTab === 'observations' && (
-                <div className="grid lg:grid-cols-12 gap-6">
-                  <div className="lg:col-span-7 glass-surface-elevated p-6 sm:p-7 space-y-5">
-                    <div>
-                      <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900">
-                        Classroom Observation
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">Logged notes update adaptive pacing automatically.</p>
+                <div className="space-y-5">
+                  {/* 3D Observation Studio Hero + 1-Click Learner Chips */}
+                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white shadow-xl border border-sky-400/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                      <div className="shrink-0 -my-1">
+                        <Suspense fallback={<div className="w-[74px] h-[74px]" />}>
+                          <Teacher3DStage variant="beacon" sizePx={74} ariaLabel="3D Observation Signal Core" />
+                        </Suspense>
+                      </div>
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-sky-400/20 text-sky-200 border border-sky-400/35">
+                          <ClipboardList className="w-3 h-3" /> Adaptive Clinical Sensing
+                        </span>
+                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                          Classroom Observation Log
+                        </h2>
+                        <p className="text-xs text-sky-200/90">
+                          Tap a learner chip, rate 4 core domains, or apply a 1-click behavioral template.
+                        </p>
+                      </div>
                     </div>
 
-                    {obsSavedMessage && (
-                      <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
-                        {obsSavedMessage}
-                      </div>
-                    )}
-
-                    <form onSubmit={handleSubmitObservation} className="space-y-4">
-                      <select
-                        value={obsForm.student_id}
-                        onChange={(e) => setObsForm((p) => ({ ...p, student_id: e.target.value }))}
-                        className="w-full px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white/90 text-xs font-bold"
-                      >
-                        {students.map((s) => (
-                          <option key={s.id} value={s.id}>{s.full_name} ({s.id})</option>
-                        ))}
-                      </select>
-
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        <SegmentedRating
-                          label="Attention & Focus"
-                          value={obsForm.attention_rating}
-                          onChange={(v) => setObsForm((p) => ({ ...p, attention_rating: v }))}
-                        />
-                        <SegmentedRating
-                          label="Emotional Regulation"
-                          value={obsForm.emotional_regulation}
-                          onChange={(v) => setObsForm((p) => ({ ...p, emotional_regulation: v }))}
-                          activeColor="bg-[#FF9600] text-white border-[#CC7700]"
-                        />
-                        <SegmentedRating
-                          label="Peer Interaction"
-                          value={obsForm.peer_interaction}
-                          onChange={(v) => setObsForm((p) => ({ ...p, peer_interaction: v }))}
-                          activeColor="bg-[#8B5CF6] text-white border-[#6D28D9]"
-                        />
-                        <SegmentedRating
-                          label="Motor Coordination"
-                          value={obsForm.motor_skills}
-                          onChange={(v) => setObsForm((p) => ({ ...p, motor_skills: v }))}
-                          activeColor="bg-[#58CC02] text-white border-[#46A302]"
-                        />
-                      </div>
-
-                      <div className="grid sm:grid-cols-2 gap-3 text-xs">
-                        <input
-                          type="text"
-                          value={obsForm.triggers_observed}
-                          onChange={(e) => setObsForm((p) => ({ ...p, triggers_observed: e.target.value }))}
-                          placeholder="Triggers observed (optional)"
-                          className="px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white/85"
-                        />
-                        <input
-                          type="text"
-                          value={obsForm.strategies_used}
-                          onChange={(e) => setObsForm((p) => ({ ...p, strategies_used: e.target.value }))}
-                          placeholder="Helpful support strategies"
-                          className="px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white/85"
-                        />
-                      </div>
-
-                      <textarea
-                        rows={4}
-                        required
-                        value={obsForm.notes}
-                        onChange={(e) => setObsForm((p) => ({ ...p, notes: e.target.value }))}
-                        placeholder="Describe session engagement, cues, or milestones..."
-                        className="w-full px-4 py-3 rounded-2xl border-2 border-slate-200/80 bg-white/85 text-xs font-medium"
-                      />
-
-                      <GlassButton3D type="submit" variant="green" className="w-full py-3.5 text-sm">
-                        Save Observation
-                      </GlassButton3D>
-                    </form>
+                    <div className="flex flex-wrap gap-1.5">
+                      {students.map((stu) => {
+                        const sCustom = profiles[getAccountProfileKey('kid', undefined, stu.id)]
+                        const sName = sCustom?.displayName || stu.full_name
+                        const sAvatar = sCustom?.avatar || stu.avatar
+                        const active = obsForm.student_id === stu.id
+                        return (
+                          <button
+                            key={stu.id}
+                            type="button"
+                            onClick={() => {
+                              playFilterSelectSound()
+                              setObsForm((p) => ({ ...p, student_id: stu.id }))
+                            }}
+                            className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+                              active
+                                ? 'bg-white text-slate-950 border-white shadow-sm'
+                                : 'bg-white/10 text-sky-100 border-white/15 hover:bg-white/20'
+                            }`}
+                          >
+                            <UserAvatar avatar={sAvatar} name={sName} size="xs" />
+                            <span>{sName}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
 
-                  <div className="lg:col-span-5 glass-surface-elevated p-6 space-y-4">
-                    <h3 className="font-[var(--font-display)] font-bold text-lg text-slate-900">Recent Timeline</h3>
-                    <div className="space-y-3 max-h-[500px] overflow-y-auto">
-                      {(dashboardData?.recent_teacher_observations || []).map((obs: any) => (
-                        <div key={obs.id} className="p-4 rounded-2xl bg-white/80 border border-slate-200/70 space-y-1 text-xs">
-                          <div className="flex justify-between font-bold text-slate-900">
-                            <span>{obs.student_name}</span>
-                            <span className="text-[11px] text-slate-400">{obs.date}</span>
-                          </div>
-                          <p className="text-slate-600">&ldquo;{obs.notes}&rdquo;</p>
+                  <div className="grid lg:grid-cols-12 gap-6">
+                    <div className="lg:col-span-7 glass-surface-elevated p-6 sm:p-7 space-y-5">
+                      {obsSavedMessage && (
+                        <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
+                          {obsSavedMessage}
                         </div>
-                      ))}
+                      )}
+
+                      <form onSubmit={handleSubmitObservation} className="space-y-4">
+                        <div className="grid sm:grid-cols-2 gap-3">
+                          <SegmentedRating
+                            label="Attention & Focus"
+                            value={obsForm.attention_rating}
+                            onChange={(v) => setObsForm((p) => ({ ...p, attention_rating: v }))}
+                          />
+                          <SegmentedRating
+                            label="Emotional Regulation"
+                            value={obsForm.emotional_regulation}
+                            onChange={(v) => setObsForm((p) => ({ ...p, emotional_regulation: v }))}
+                            activeColor="bg-[#FF9600] text-white border-[#CC7700]"
+                          />
+                          <SegmentedRating
+                            label="Peer Interaction"
+                            value={obsForm.peer_interaction}
+                            onChange={(v) => setObsForm((p) => ({ ...p, peer_interaction: v }))}
+                            activeColor="bg-[#8B5CF6] text-white border-[#6D28D9]"
+                          />
+                          <SegmentedRating
+                            label="Motor Coordination"
+                            value={obsForm.motor_skills}
+                            onChange={(v) => setObsForm((p) => ({ ...p, motor_skills: v }))}
+                            activeColor="bg-[#58CC02] text-white border-[#46A302]"
+                          />
+                        </div>
+
+                        <div className="grid sm:grid-cols-2 gap-3 text-xs">
+                          <input
+                            type="text"
+                            value={obsForm.triggers_observed}
+                            onChange={(e) => setObsForm((p) => ({ ...p, triggers_observed: e.target.value }))}
+                            placeholder="Triggers observed (optional)"
+                            className="px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white/85"
+                          />
+                          <input
+                            type="text"
+                            value={obsForm.strategies_used}
+                            onChange={(e) => setObsForm((p) => ({ ...p, strategies_used: e.target.value }))}
+                            placeholder="Helpful support strategies"
+                            className="px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white/85"
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              'Sustained calm eye contact and smooth turn-taking across guided rounds.',
+                              'Responded positively to visual pacing prompts with minimal adult cues.',
+                              'Initiated verbal sharing independently during collaborative tasks.',
+                              'Completed sensory breather smoothly and returned engaged to next quest.',
+                            ].map((tpl) => (
+                              <button
+                                key={tpl}
+                                type="button"
+                                onClick={() => {
+                                  playTapSound()
+                                  setObsForm((p) => ({
+                                    ...p,
+                                    notes: p.notes ? `${p.notes.trim()} ${tpl}` : tpl,
+                                  }))
+                                }}
+                                className="px-2.5 py-1 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200/80 text-[11px] font-bold text-sky-900 cursor-pointer transition-colors"
+                              >
+                                + {tpl.slice(0, 42)}...
+                              </button>
+                            ))}
+                          </div>
+
+                          <textarea
+                            rows={4}
+                            required
+                            value={obsForm.notes}
+                            onChange={(e) => setObsForm((p) => ({ ...p, notes: e.target.value }))}
+                            placeholder="Describe session engagement, cues, or milestones..."
+                            className="w-full px-4 py-3 rounded-2xl border-2 border-slate-200/80 bg-white/85 text-xs font-medium"
+                          />
+                        </div>
+
+                        <GlassButton3D type="submit" variant="green" className="w-full py-3.5 text-sm">
+                          Save Observation &amp; Sync Pacing
+                        </GlassButton3D>
+                      </form>
+                    </div>
+
+                    <div className="lg:col-span-5 glass-surface-elevated p-6 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="font-[var(--font-display)] font-bold text-lg text-slate-900">Recent Timeline</h3>
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-slate-100 text-slate-600">
+                          {(dashboardData?.recent_teacher_observations || []).length} logs
+                        </span>
+                      </div>
+                      <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                        {(dashboardData?.recent_teacher_observations || []).map((obs: any) => {
+                          const matchedStu = students.find((s) => s.id === obs.student_id || s.full_name === obs.student_name)
+                          const sCustom = matchedStu ? profiles[getAccountProfileKey('kid', undefined, matchedStu.id)] : undefined
+                          const sAvatar = sCustom?.avatar || matchedStu?.avatar || 'boy-1'
+                          return (
+                            <div
+                              key={obs.id}
+                              className="p-4 rounded-2xl bg-white/90 border border-slate-200/75 border-l-4 border-l-[#1CB0F6] space-y-1.5 text-xs shadow-sm"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 font-bold text-slate-900">
+                                  <UserAvatar avatar={sAvatar} name={obs.student_name || 'Student'} size="xs" />
+                                  <span>{obs.student_name}</span>
+                                </div>
+                                <span className="text-[10px] font-mono text-slate-400">{obs.date}</span>
+                              </div>
+                              <p className="text-slate-600 leading-relaxed">&ldquo;{obs.notes}&rdquo;</p>
+                            </div>
+                          )
+                        })}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2193,61 +2693,104 @@ export default function TeacherDashboard() {
 
               {/* TAB 5: FAMILIES */}
               {activeTab === 'parents' && (
-                <div className="space-y-5">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900">
-                        Linked Families
-                      </h2>
-                      <p className="text-xs text-slate-500">Manage parent credentials and child connections.</p>
+                <div className="space-y-6">
+                  {/* 3D Linked Families Hero Banner */}
+                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-xl border border-indigo-400/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                      <div className="shrink-0 -my-1">
+                        <Suspense fallback={<div className="w-[74px] h-[74px]" />}>
+                          <Teacher3DStage variant="prism" sizePx={74} ariaLabel="Linked Families 3D Emblem" />
+                        </Suspense>
+                      </div>
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-400/20 text-emerald-200 border border-emerald-400/35">
+                          <HeartHandshake className="w-3 h-3" /> {parents.length} Connected Families
+                        </span>
+                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                          Linked Caregivers &amp; Home Bridge
+                        </h2>
+                        <p className="text-xs text-indigo-200/90">
+                          Edit guardian portals, inspect linked student 360° records, or message home directly.
+                        </p>
+                      </div>
                     </div>
-                    <GlassButton3D variant="blue" onClick={() => setShowAddParentModal(true)} className="px-4 py-2 text-xs self-start">
+
+                    <GlassButton3D variant="blue" onClick={() => setShowAddParentModal(true)} className="px-4 py-2.5 text-xs self-start sm:self-center shrink-0">
                       <Plus className="w-3.5 h-3.5" /> Add Family Account
                     </GlassButton3D>
                   </div>
 
                   <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
-                    {parents.map((p: any) => (
-                      <div key={p.id} className="glass-surface-elevated p-5 space-y-4">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <h3 className="font-[var(--font-display)] font-bold text-base text-slate-900">{p.full_name}</h3>
-                            <span className="text-xs font-mono text-slate-400">@{p.username}</span>
+                    {parents.map((p: any) => {
+                      const linkedStu = students.find((s) => s.id === p.student_id)
+                      const sCustom = linkedStu ? profiles[getAccountProfileKey('kid', undefined, linkedStu.id)] : undefined
+                      const sAvatar = sCustom?.avatar || linkedStu?.avatar || 'boy-1'
+                      return (
+                        <TiltCard3D
+                          key={p.id}
+                          intensity={4.5}
+                          glowColor="rgba(99, 102, 241, 0.14)"
+                          className="glass-surface-elevated p-5 space-y-4 border border-slate-200/80"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <UserAvatar avatar={sAvatar} name={p.student_name || p.full_name} size="md" />
+                              <div className="min-w-0">
+                                <h3 className="font-[var(--font-display)] font-bold text-base text-slate-900 truncate">
+                                  {p.full_name}
+                                </h3>
+                                <span className="text-xs font-mono text-slate-400">@{p.username}</span>
+                              </div>
+                            </div>
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/12 text-emerald-800 shrink-0">
+                              Active
+                            </span>
                           </div>
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/12 text-emerald-800">
-                            Active
-                          </span>
-                        </div>
-                        <div className="p-3 rounded-xl bg-slate-50/90 text-xs space-y-1">
-                          <div className="flex justify-between">
-                            <span className="text-slate-500">Child:</span>
-                            <span className="font-bold text-indigo-700">{p.student_name}</span>
+                          <div className="p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200/70 text-xs space-y-1.5">
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Child:</span>
+                              <span className="font-bold text-indigo-700">{p.student_name}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Contact:</span>
+                              <span className="font-mono text-slate-700 truncate max-w-[160px]">{p.phone || p.email}</span>
+                            </div>
                           </div>
-                          <div className="flex justify-between">
-                            <span className="text-slate-500">Contact:</span>
-                            <span className="font-mono text-slate-700">{p.phone || p.email}</span>
+                          <div className="grid grid-cols-3 gap-2">
+                            <GlassButton3D variant="frosted" onClick={() => handleOpenEditParent(p)} className="py-2 text-xs">
+                              Edit
+                            </GlassButton3D>
+                            <GlassButton3D
+                              variant="blue"
+                              onClick={() => {
+                                if (p.student_id) {
+                                  setSelectedStudentId(p.student_id)
+                                  loadMessages(p.student_id)
+                                }
+                                switchTeacherTab('messages')
+                              }}
+                              className="py-2 text-xs"
+                            >
+                              Message
+                            </GlassButton3D>
+                            <GlassButton3D
+                              variant="green"
+                              onClick={() => {
+                                if (p.student_id) {
+                                  setSelectedStudentId(p.student_id)
+                                  loadStudentDetail(p.student_id)
+                                  setStudentSubView('profiles')
+                                  switchTeacherTab('students')
+                                }
+                              }}
+                              className="py-2 text-xs"
+                            >
+                              360°
+                            </GlassButton3D>
                           </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <GlassButton3D variant="frosted" onClick={() => handleOpenEditParent(p)} className="py-2 text-xs">
-                            Edit
-                          </GlassButton3D>
-                          <GlassButton3D
-                            variant="blue"
-                            onClick={() => {
-                              if (p.student_id) {
-                                setSelectedStudentId(p.student_id)
-                                loadMessages(p.student_id)
-                              }
-                              switchTeacherTab('messages')
-                            }}
-                            className="py-2 text-xs"
-                          >
-                            Message
-                          </GlassButton3D>
-                        </div>
-                      </div>
-                    ))}
+                        </TiltCard3D>
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -2256,15 +2799,22 @@ export default function TeacherDashboard() {
               {activeTab === 'messages' && (() => {
                 const activeStu = students.find((s) => s.id === selectedStudentId) || students[0]
                 const activePar = parents.find((p) => p.student_id === selectedStudentId)
+                const activeCustom = activeStu ? profiles[getAccountProfileKey('kid', undefined, activeStu.id)] : undefined
+                const activeStuAvatar = activeCustom?.avatar || activeStu?.avatar || 'boy-1'
+                const activeStuName = activeCustom?.displayName || activeStu?.full_name || 'Student'
                 return (
                   <div className="grid md:grid-cols-12 gap-5 max-w-5xl mx-auto">
                     <div className="md:col-span-4 glass-surface-elevated p-4 space-y-2 h-fit">
-                      <div className="px-2 pb-2 border-b border-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                        Families
+                      <div className="px-2 pb-2 border-b border-slate-100 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <span>Caregiver Threads</span>
+                        <span className="font-mono text-slate-500">{students.length}</span>
                       </div>
                       {students.map((stu) => {
                         const par = parents.find((p) => p.student_id === stu.id)
                         const isCur = selectedStudentId === stu.id
+                        const sCustom = profiles[getAccountProfileKey('kid', undefined, stu.id)]
+                        const sAvatar = sCustom?.avatar || stu.avatar
+                        const sName = sCustom?.displayName || stu.full_name
                         return (
                           <button
                             key={stu.id}
@@ -2275,12 +2825,12 @@ export default function TeacherDashboard() {
                               loadMessages(stu.id)
                             }}
                             className={`w-full p-3 rounded-2xl border-2 text-left flex items-center gap-3 cursor-pointer transition-all ${
-                              isCur ? 'border-[#1CB0F6] bg-sky-50/70' : 'border-transparent hover:bg-white/80'
+                              isCur ? 'border-[#1CB0F6] bg-sky-50/80 shadow-sm' : 'border-transparent hover:bg-white/80'
                             }`}
                           >
-                            <span className="text-2xl">{stu.avatar === 'girl-1' ? '👧' : '👦'}</span>
+                            <UserAvatar avatar={sAvatar} name={sName} size="sm" />
                             <div className="min-w-0">
-                              <div className="font-bold text-xs text-slate-900 truncate">{stu.full_name}</div>
+                              <div className="font-bold text-xs text-slate-900 truncate">{sName}</div>
                               <div className="text-[11px] text-slate-500 truncate">{par?.full_name || 'Guardian'}</div>
                             </div>
                           </button>
@@ -2289,26 +2839,38 @@ export default function TeacherDashboard() {
                     </div>
 
                     <div className="md:col-span-8 glass-surface-elevated overflow-hidden flex flex-col">
-                      <div className="p-5 border-b border-slate-200/70 bg-white/60 flex items-center justify-between">
-                        <div>
-                          <h3 className="font-[var(--font-display)] font-bold text-base text-slate-900">
-                            {activeStu?.full_name} — Caregiver Chat
-                          </h3>
-                          <p className="text-xs text-slate-500">{activePar?.full_name || 'Linked Guardian'}</p>
+                      <div className="p-4 sm:p-5 border-b border-slate-200/70 bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <UserAvatar avatar={activeStuAvatar} name={activeStuName} size="sm" />
+                          <div className="min-w-0">
+                            <h3 className="font-[var(--font-display)] font-bold text-base truncate">
+                              {activeStuName} — Caregiver Chat
+                            </h3>
+                            <p className="text-xs text-sky-200 truncate">{activePar?.full_name || 'Linked Guardian'}</p>
+                          </div>
                         </div>
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-800">
-                          Connected
-                        </span>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="hidden sm:inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-400/20 text-emerald-200 border border-emerald-400/35">
+                            Connected
+                          </span>
+                          <div className="-my-2">
+                            <Suspense fallback={<div className="w-[54px] h-[54px]" />}>
+                              <Teacher3DStage variant="beacon" sizePx={54} ariaLabel="Live Family Messaging Beacon" />
+                            </Suspense>
+                          </div>
+                        </div>
                       </div>
 
-                      <div className="p-5 space-y-3 max-h-96 min-h-[260px] overflow-y-auto bg-white/40">
+                      <div className="p-5 space-y-3 max-h-96 min-h-[260px] overflow-y-auto bg-white/45">
                         {messages.map((m: any) => {
                           const isMe = m.sender_role === 'teacher'
                           return (
                             <div key={m.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
                               <div
-                                className={`max-w-md px-4 py-3 rounded-2xl text-xs space-y-1 ${
-                                  isMe ? 'bg-[#1CB0F6] text-white' : 'glass-surface text-slate-800'
+                                className={`max-w-md px-4 py-3 rounded-2xl text-xs space-y-1 shadow-sm ${
+                                  isMe
+                                    ? 'bg-gradient-to-br from-[#1CB0F6] to-sky-600 text-white rounded-br-sm'
+                                    : 'glass-surface text-slate-800 rounded-bl-sm'
                                 }`}
                               >
                                 <div className={`font-bold text-[10px] ${isMe ? 'text-sky-100' : 'text-slate-400'}`}>
@@ -2321,15 +2883,20 @@ export default function TeacherDashboard() {
                         })}
                       </div>
 
-                      <div className="px-4 pt-3 pb-1 flex flex-wrap gap-1.5 border-t border-slate-200/60 bg-white/50">
+                      <div className="px-4 pt-3 pb-1 flex flex-wrap gap-1.5 border-t border-slate-200/60 bg-white/60">
                         {[
-                          'Great focus and waiting today!',
+                          'Great focus and calm waiting today!',
                           'Synced a new home routine to your portal.',
+                          'Warm emotion recognition & verbal sharing today!',
+                          'Updated readiness band & report card for review.',
                         ].map((chip) => (
                           <button
                             key={chip}
                             type="button"
-                            onClick={() => setNewMessageText(chip)}
+                            onClick={() => {
+                              playTapSound()
+                              setNewMessageText(chip)
+                            }}
                             className="px-2.5 py-1 rounded-full text-[11px] font-bold glass-pill hover:bg-white text-slate-600 cursor-pointer"
                           >
                             + {chip}
@@ -2337,13 +2904,13 @@ export default function TeacherDashboard() {
                         ))}
                       </div>
 
-                      <form onSubmit={handleSendMessage} className="p-4 bg-white/70 flex gap-2.5">
+                      <form onSubmit={handleSendMessage} className="p-4 bg-white/75 flex gap-2.5">
                         <input
                           type="text"
                           value={newMessageText}
                           onChange={(e) => setNewMessageText(e.target.value)}
-                          placeholder="Write an update..."
-                          className="flex-1 px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white text-xs font-medium"
+                          placeholder="Write an update for the family..."
+                          className="flex-1 px-4 py-2.5 rounded-2xl border-2 border-slate-200/80 bg-white text-xs font-medium focus:border-[#1CB0F6] focus:outline-none"
                         />
                         <GlassButton3D type="submit" variant="blue" className="px-4 py-2.5 text-xs">
                           <Send className="w-3.5 h-3.5" /> Send
@@ -2357,12 +2924,25 @@ export default function TeacherDashboard() {
               {/* TAB 7: SECURITY & PINS */}
               {activeTab === 'security' && (
                 <div className="space-y-6">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                      <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900">
-                        Passwords &amp; PINs
-                      </h2>
-                      <p className="text-xs text-slate-500">Manage educator, student PIN, and parent portal credentials.</p>
+                  {/* 3D Security & Credential Vault Hero */}
+                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-violet-950 to-slate-900 text-white shadow-xl border border-emerald-400/25 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                      <div className="shrink-0 -my-1">
+                        <Suspense fallback={<div className="w-[84px] h-[84px]" />}>
+                          <Teacher3DStage variant="vault" sizePx={84} ariaLabel="Educator 3D Credential Vault" />
+                        </Suspense>
+                      </div>
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-400/20 text-emerald-200 border border-emerald-400/35">
+                          <ShieldCheck className="w-3 h-3" /> Access &amp; PIN Governance
+                        </span>
+                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                          Passwords &amp; Student PIN Vault
+                        </h2>
+                        <p className="text-xs text-violet-200/90">
+                          Copy learner or parent sign-in usernames in 1 click, reset student PINs, or update educator master access.
+                        </p>
+                      </div>
                     </div>
 
                     <FloatingPageDock<'all' | 'student' | 'parent' | 'teacher'>
@@ -2381,7 +2961,7 @@ export default function TeacherDashboard() {
                   {securityToast && (
                     <div
                       className={`p-3.5 rounded-2xl text-xs font-bold flex items-center justify-between ${
-                        securityToast.type === 'success' ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'
+                        securityToast.type === 'success' ? 'bg-emerald-50 text-emerald-900 border border-emerald-200' : 'bg-rose-50 text-rose-900 border border-rose-200'
                       }`}
                     >
                       <span>{securityToast.message}</span>
@@ -2435,31 +3015,66 @@ export default function TeacherDashboard() {
                       <div className="grid md:grid-cols-2 gap-3.5">
                         {students.map((stu) => {
                           const isEditing = editingStudentPinId === stu.id
+                          const sCustom = profiles[getAccountProfileKey('kid', undefined, stu.id)]
+                          const sAvatar = sCustom?.avatar || stu.avatar
+                          const sName = sCustom?.displayName || stu.full_name
+                          const loginHandle = stu.username || 'student'
+                          const isCopied = copiedCredId === `stu-${stu.id}`
                           return (
-                            <div key={stu.id} className="p-4 rounded-2xl bg-white/80 border border-slate-200/80 space-y-2.5">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2.5">
-                                  <span className="text-2xl">{stu.avatar === 'girl-1' ? '👧' : '👦'}</span>
-                                  <div>
-                                    <div className="font-bold text-sm text-slate-900">{stu.full_name}</div>
-                                    <span className="text-xs font-mono text-slate-400">@{stu.username || 'student'}</span>
+                            <TiltCard3D
+                              key={stu.id}
+                              intensity={3}
+                              glowColor="rgba(28, 176, 246, 0.12)"
+                              className="p-4 rounded-2xl bg-white/90 border border-slate-200/80 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <UserAvatar avatar={sAvatar} name={sName} size="sm" />
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-sm text-slate-900 truncate">{sName}</div>
+                                    <span className="text-xs font-mono text-slate-400">@{loginHandle}</span>
                                   </div>
                                 </div>
-                                {!isEditing && (
-                                  <GlassButton3D
-                                    variant="frosted"
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
                                     onClick={() => {
-                                      setEditingStudentPinId(stu.id)
-                                      setNewStudentPinValue('1234')
+                                      playTapSound()
+                                      navigator.clipboard?.writeText(loginHandle).catch(() => {})
+                                      setCopiedCredId(`stu-${stu.id}`)
+                                      setTimeout(() => setCopiedCredId((c) => (c === `stu-${stu.id}` ? null : c)), 1800)
                                     }}
-                                    className="px-3 py-1.5 text-xs"
+                                    title="Copy student username"
+                                    className="px-2.5 py-1.5 rounded-xl glass-pill text-[11px] font-bold text-slate-600 hover:bg-white inline-flex items-center gap-1 cursor-pointer"
                                   >
-                                    Reset PIN
-                                  </GlassButton3D>
-                                )}
+                                    {isCopied ? (
+                                      <>
+                                        <Check className="w-3 h-3 text-emerald-600" />
+                                        <span className="text-emerald-700">Copied</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        <span>Copy ID</span>
+                                      </>
+                                    )}
+                                  </button>
+                                  {!isEditing && (
+                                    <GlassButton3D
+                                      variant="frosted"
+                                      onClick={() => {
+                                        setEditingStudentPinId(stu.id)
+                                        setNewStudentPinValue('1234')
+                                      }}
+                                      className="px-3 py-1.5 text-xs"
+                                    >
+                                      Reset PIN
+                                    </GlassButton3D>
+                                  )}
+                                </div>
                               </div>
                               {isEditing && (
-                                <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-2 pt-1">
                                   <input
                                     type="text"
                                     value={newStudentPinValue}
@@ -2474,7 +3089,7 @@ export default function TeacherDashboard() {
                                   </button>
                                 </div>
                               )}
-                            </div>
+                            </TiltCard3D>
                           )
                         })}
                       </div>
@@ -2489,28 +3104,66 @@ export default function TeacherDashboard() {
                       <div className="grid md:grid-cols-2 gap-3.5">
                         {parents.map((par) => {
                           const isEditing = editingParentPwId === par.id
+                          const isCopied = copiedCredId === `par-${par.id}`
                           return (
-                            <div key={par.id} className="p-4 rounded-2xl bg-white/80 border border-slate-200/80 space-y-2.5">
-                              <div className="flex items-center justify-between">
-                                <div>
-                                  <div className="font-bold text-sm text-slate-900">{par.display_name || par.full_name}</div>
-                                  <span className="text-xs font-mono text-slate-400">@{par.username}</span>
+                            <TiltCard3D
+                              key={par.id}
+                              intensity={3}
+                              glowColor="rgba(16, 185, 129, 0.12)"
+                              className="p-4 rounded-2xl bg-white/90 border border-slate-200/80 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-bold text-sm text-slate-900 truncate">{par.display_name || par.full_name}</div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-mono text-slate-400">@{par.username}</span>
+                                    {par.student_name && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                                        {par.student_name}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
-                                {!isEditing && (
-                                  <GlassButton3D
-                                    variant="frosted"
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
                                     onClick={() => {
-                                      setEditingParentPwId(par.id)
-                                      setNewParentPwValue('parent123')
+                                      playTapSound()
+                                      navigator.clipboard?.writeText(par.username || '').catch(() => {})
+                                      setCopiedCredId(`par-${par.id}`)
+                                      setTimeout(() => setCopiedCredId((c) => (c === `par-${par.id}` ? null : c)), 1800)
                                     }}
-                                    className="px-3 py-1.5 text-xs"
+                                    title="Copy parent username"
+                                    className="px-2.5 py-1.5 rounded-xl glass-pill text-[11px] font-bold text-slate-600 hover:bg-white inline-flex items-center gap-1 cursor-pointer"
                                   >
-                                    Reset
-                                  </GlassButton3D>
-                                )}
+                                    {isCopied ? (
+                                      <>
+                                        <Check className="w-3 h-3 text-emerald-600" />
+                                        <span className="text-emerald-700">Copied</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        <span>Copy ID</span>
+                                      </>
+                                    )}
+                                  </button>
+                                  {!isEditing && (
+                                    <GlassButton3D
+                                      variant="frosted"
+                                      onClick={() => {
+                                        setEditingParentPwId(par.id)
+                                        setNewParentPwValue('parent123')
+                                      }}
+                                      className="px-3 py-1.5 text-xs"
+                                    >
+                                      Reset
+                                    </GlassButton3D>
+                                  )}
+                                </div>
                               </div>
                               {isEditing && (
-                                <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-2 pt-1">
                                   <input
                                     type="text"
                                     value={newParentPwValue}
@@ -2525,13 +3178,30 @@ export default function TeacherDashboard() {
                                   </button>
                                 </div>
                               )}
-                            </div>
+                            </TiltCard3D>
                           )
                         })}
                       </div>
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* TAB 7.5: TEACHER-ONLY BAND WEIGHTS CALIBRATION PAGE */}
+              {activeTab === 'weights' && (
+                <TeacherBandWeightsEditor
+                  students={students}
+                  selectedStudentId={selectedStudentId}
+                  selectedStudentDetail={selectedStudentDetail}
+                  dashboardData={dashboardData}
+                  teacherDisplayName={teacherDisplayName}
+                  teacherSchoolName={teacherSchoolName}
+                  onOpenStudentReport={(sid) => {
+                    setSelectedStudentId(sid)
+                    loadStudentDetail(sid)
+                    loadReport(sid)
+                  }}
+                />
               )}
 
               {/* TAB 8: REPORT */}
@@ -2564,30 +3234,56 @@ export default function TeacherDashboard() {
                       ...(dashboardData?.recent_teacher_observations || []),
                       ...(dashboardData?.recent_parent_observations || []),
                     ].filter((o: any) => !o.student_id || o.student_id === (reportData.student?.student_id || selectedStudentId))}
+                    teacherObservations={
+                      reportData.teacher_observations_summary ||
+                      selectedStudentDetail?.teacher_observations ||
+                      []
+                    }
+                    parentObservations={
+                      reportData.parent_observations_summary ||
+                      selectedStudentDetail?.parent_observations ||
+                      []
+                    }
+                    parentFeedback={selectedStudentDetail?.parent_feedback || []}
                     portalSource="Teacher Educator Console"
                     downloadedBy={teacherDisplayName}
                     schoolName={repSchoolName}
                     educatorName={repTeacherName}
                     studentAvatar={repKidCustom.avatar || selectedStudentDetail?.avatar}
                     canEditBand={true}
+                    onEditWeights={() => switchTeacherTab('weights')}
                     onPrintView={() => window.print()}
                   />
 
-                  <div className="glass-surface-elevated p-8 space-y-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5">
-                    <div>
-                      <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-                        {repSchoolName} • Progress Report
-                      </span>
-                      <h2 className="font-[var(--font-display)] font-bold text-2xl text-slate-900 mt-1">
-                        {reportData.title}
-                      </h2>
-                      <p className="text-xs text-slate-400">
-                        Generated {reportData.generated_at} • Class Teacher: <strong className="text-slate-600">{repTeacherName}</strong>
-                      </p>
+                <div className="glass-surface-elevated p-6 sm:p-8 space-y-7 relative overflow-hidden">
+                  <div className="h-1 bg-gradient-to-r from-indigo-500 via-[#1CB0F6] to-emerald-500 -mx-6 -mt-6 sm:-mx-8 sm:-mt-8 mb-6" />
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div className="shrink-0 rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 p-1.5 border border-amber-400/40 shadow-md no-print">
+                        <Suspense fallback={<div className="w-[64px] h-[64px] rounded-xl bg-slate-800/70" />}>
+                          <Teacher3DStage variant="crest" sizePx={64} />
+                        </Suspense>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                          <Award className="w-3 h-3 text-amber-500" />
+                          <span>{repSchoolName} • Progress Summary Sheet</span>
+                        </span>
+                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl text-slate-900 mt-1 truncate">
+                          {reportData.title}
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                          Generated {reportData.generated_at} • Class Teacher:{' '}
+                          <strong className="text-slate-700">{repTeacherName}</strong>
+                        </p>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 no-print">
-                      <GlassButton3D variant="frosted" onClick={() => switchTeacherTab('students')} className="px-3.5 py-2 text-xs">
+                    <div className="flex items-center gap-2 no-print shrink-0">
+                      <GlassButton3D
+                        variant="frosted"
+                        onClick={() => switchTeacherTab('students')}
+                        className="px-3.5 py-2 text-xs"
+                      >
                         ← Back
                       </GlassButton3D>
                       <GlassButton3D variant="blue" onClick={() => window.print()} className="px-4 py-2 text-xs">
@@ -2596,21 +3292,81 @@ export default function TeacherDashboard() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                    {Object.entries(reportData.radar_profile || {}).map(([dom, score]: any) => (
-                      <div key={dom} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
-                        <div className="flex justify-between text-xs font-bold mb-1.5">
-                          <span>{dom}</span>
-                          <span className="text-[#1CB0F6] tabular-nums">{score}%</span>
-                        </div>
-                        <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
-                          <div className="h-full bg-[#1CB0F6] rounded-full" style={{ width: `${score}%` }} />
-                        </div>
+                  {/* Interactive 6-Axis Skill Radar + Tiered Domain Mastery Cards */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+                    <div className="lg:col-span-5 p-4 rounded-2xl bg-gradient-to-b from-slate-50 to-white border border-slate-200/80 shadow-sm">
+                      <div className="flex items-center justify-between px-2 mb-1">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                          6-Axis Skill Balance
+                        </span>
+                        <span className="text-[10px] font-mono font-bold text-[#1CB0F6] bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200/70">
+                          Live Profile
+                        </span>
                       </div>
-                    ))}
+                      <SkillRadarChart
+                        data={Object.entries(reportData.radar_profile || {}).map(([dom, sc]: any) => ({
+                          label: dom,
+                          value: Number(sc) || 0,
+                        }))}
+                        accentHex="#1CB0F6"
+                        height={240}
+                      />
+                    </div>
+
+                    <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {Object.entries(reportData.radar_profile || {}).map(([dom, rawScore]: any) => {
+                        const score = Math.max(0, Math.min(100, Number(rawScore) || 0))
+                        const isStrong = score >= 75
+                        const isDeveloping = score >= 50 && score < 75
+                        const tierText = isStrong ? 'Strength' : isDeveloping ? 'Developing' : 'Priority Focus'
+                        const accentHex = isStrong ? '#58CC02' : isDeveloping ? '#1CB0F6' : '#FF9600'
+                        return (
+                          <div
+                            key={dom}
+                            className="p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex items-center justify-between gap-3 hover:border-sky-200 transition-colors"
+                          >
+                            <div className="min-w-0 space-y-1.5 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-bold text-slate-800 truncate">{dom}</span>
+                              </div>
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  isStrong
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                                    : isDeveloping
+                                    ? 'bg-sky-50 text-sky-700 border border-sky-200/70'
+                                    : 'bg-amber-50 text-amber-700 border border-amber-200/70'
+                                }`}
+                              >
+                                {tierText}
+                              </span>
+                              <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all duration-500"
+                                  style={{ width: `${score}%`, backgroundColor: accentHex }}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="shrink-0">
+                              <RadialProgressRing
+                                percent={score}
+                                size={52}
+                                strokeWidth={5}
+                                colorHex={accentHex}
+                              >
+                                <span className="text-[11px] font-mono font-bold text-slate-800 tabular-nums">
+                                  {score}%
+                                </span>
+                              </RadialProgressRing>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
 
-                  <div className="p-4 rounded-2xl bg-slate-100 text-slate-500 text-xs italic text-center">
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 text-slate-500 text-xs italic text-center">
                     {reportData.disclaimer}
                   </div>
                 </div>
