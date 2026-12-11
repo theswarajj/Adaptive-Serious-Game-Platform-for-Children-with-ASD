@@ -1,5 +1,5 @@
-import { Link } from 'react-router-dom'
 import NutmegMascot from '../components/NutmegMascot'
+import QuestGlyph, { SkillSparkMark } from '../components/QuestGlyph'
 import { AmbientAuroraBg, GlassLink3D } from '../components/PremiumMotion'
 import { Home, Gamepad2 } from 'lucide-react'
 
@@ -8,7 +8,20 @@ export default function NotFound() {
     <div className="min-h-screen hero-mesh-bg flex items-center justify-center p-6 relative overflow-hidden">
       <AmbientAuroraBg />
       <div className="glass-surface-elevated p-9 sm:p-11 text-center max-w-md w-full animate-bounceIn relative z-10 space-y-5">
-        <NutmegMascot mood="thinking" size="xl" className="mx-auto" />
+        <div className="flex items-center justify-center gap-2 pb-1">
+          <SkillSparkMark size={32} animated />
+          <span className="font-[var(--font-display)] font-bold text-lg text-slate-900">
+            Skill<span className="text-[#58CC02]">Spark</span>
+          </span>
+        </div>
+
+        <div className="relative inline-flex items-center justify-center mx-auto">
+          <NutmegMascot mood="thinking" size="xl" />
+          <div className="absolute -top-2 -right-5 drop-shadow-md">
+            <QuestGlyph gameId="follow-the-star" size="md" />
+          </div>
+        </div>
+
         <div className="space-y-2">
           <span className="inline-block px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-sky-500/12 text-sky-700 border border-sky-300/60">
             404 • Off the Path

@@ -93,7 +93,7 @@ export default function AppleHelloSplash() {
                   fontFamily: '"Sacramento", "Cormorant Garamond", Georgia, serif',
                   fontSize: 'clamp(5.25rem, 13.5vw, 10.25rem)',
                   backgroundImage:
-                    'linear-gradient(125deg, #0F172A 0%, #1E293B 48%, #0369A1 78%, #0F172A 100%)',
+                    'linear-gradient(125deg, #0369A1 0%, #0284C7 45%, #30BBFA 78%, #0284C7 100%)',
                   WebkitBackgroundClip: 'text',
                 }}
               >

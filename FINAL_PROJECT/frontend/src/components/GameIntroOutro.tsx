@@ -1,7 +1,8 @@
 import React, { useEffect, useState, lazy, Suspense } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowRight, Star, Trophy } from 'lucide-react'
+import { ArrowRight, Star, Trophy, Sparkles } from 'lucide-react'
 import { useSensoryStore } from '../store/sensoryStore'
+import QuestGlyph, { XpStarEmblem } from './QuestGlyph'
 
 const Kid3DOrb = lazy(() => import('./Kid3DOrb'))
 
@@ -245,7 +246,7 @@ export default function GameIntroOutro({
   // ───────────────────────────────────────────────────────────────────────────
   if (type === 'intro') {
     return (
-      <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md select-none animate-fadeIn overflow-hidden">
+      <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-gradient-to-br from-[#F7FAFF]/94 via-white/92 to-[#EAF5FF]/94 backdrop-blur-md select-none animate-fadeIn overflow-hidden">
         
         {/* Floating Balloons Background (for Balloon Pop) */}
         {isBubbleHunt && (
@@ -280,52 +281,48 @@ export default function GameIntroOutro({
                     }}
                   />
                   {/* String */}
-                  <div className="absolute -bottom-8 left-1/2 -translate-x-1/2 w-0.5 h-8 bg-white/40" />
+                  <div className="absolute -bottom-8 left-1/2 -translate-x-1/2 w-0.5 h-8 bg-slate-400/50" />
                 </div>
               </div>
             ))}
           </div>
         )}
 
-        {/* Floating Stars Background (for Follow the Star) */}
+        {/* Floating Vector Stars Background (for Follow the Star) */}
         {isFollowStar && (
           <div className="absolute inset-0 pointer-events-none overflow-hidden">
-            {[...Array(24)].map((_, i) => (
+            {[...Array(18)].map((_, i) => (
               <div
                 key={i}
-                className="absolute text-amber-300 animate-pulse"
+                className="absolute animate-pulse"
                 style={{
-                  top: `${Math.random() * 90}%`,
-                  left: `${Math.random() * 95}%`,
-                  fontSize: `${14 + Math.random() * 26}px`,
-                  animationDuration: `${1.2 + Math.random() * 2}s`,
-                  animationDelay: `${Math.random() * 2}s`,
-                  filter: 'drop-shadow(0 0 10px rgba(251, 191, 36, 0.8))',
+                  top: `${8 + (i * 17) % 82}%`,
+                  left: `${6 + (i * 23) % 88}%`,
+                  animationDuration: `${1.5 + (i % 3) * 0.7}s`,
+                  animationDelay: `${(i % 4) * 0.35}s`,
                 }}
               >
-                {i % 3 === 0 ? '✨' : i % 2 === 0 ? '⭐' : '🌟'}
+                <XpStarEmblem size={16 + (i % 3) * 7} />
               </div>
             ))}
           </div>
         )}
 
-        {/* Floating Expressive Faces Background (for Emotion Mirror) */}
-        {isEmotionMirror && (
+        {/* Ambient Vector Orbs & Quest Medallions */}
+        {(isEmotionMirror || isLookPointShare || isMyTurnYourTurn || isCopyMyMove || isTalkAndBuild || isDescribeScene || isObjectQuestL3 || isSchoolDay || isCommunityTravel || isShoppingAdventure) && (
           <div className="absolute inset-0 pointer-events-none overflow-hidden">
-            {['😊', '😮', '😢', '😠', '🎭', '⭐', '✨', '💖'].map((emoji, i) => (
+            {[...Array(8)].map((_, i) => (
               <div
                 key={i}
-                className="absolute animate-float"
+                className="absolute animate-float opacity-55"
                 style={{
-                  top: `${10 + (i * 11) % 80}%`,
+                  top: `${12 + (i * 11) % 76}%`,
                   left: `${8 + (i * 13) % 84}%`,
-                  fontSize: `${28 + (i % 3) * 10}px`,
-                  animationDuration: `${2.2 + (i % 3) * 0.8}s`,
+                  animationDuration: `${2.4 + (i % 3) * 0.8}s`,
                   animationDelay: `${i * 0.25}s`,
-                  filter: 'drop-shadow(0 4px 12px rgba(139, 92, 246, 0.4))',
                 }}
               >
-                {emoji}
+                <QuestGlyph gameId={gameId} size={i % 2 === 0 ? 'sm' : 'md'} />
               </div>
             ))}
           </div>
@@ -354,82 +351,6 @@ export default function GameIntroOutro({
           </div>
         )}
 
-        {/* Floating Animals & Social Symbols (for Level 4 Games) */}
-        {(isLookPointShare || isMyTurnYourTurn || isCopyMyMove) && (
-          <div className="absolute inset-0 pointer-events-none overflow-hidden">
-            {(isMyTurnYourTurn
-              ? ['🔄', '🚦', '🛑', '🟢', '✋', '✨', '⭐', '🌟']
-              : isCopyMyMove
-              ? ['🤹', '🙌', '👏', '👋', '🕺', '✨', '⭐', '🌟']
-              : ['🐶', '🐱', '🐰', '🐷', '👆', '✨', '⭐', '🌟']
-            ).map((emoji, i) => (
-              <div
-                key={i}
-                className="absolute animate-float"
-                style={{
-                  top: `${12 + (i * 11) % 76}%`,
-                  left: `${10 + (i * 13) % 80}%`,
-                  fontSize: `${28 + (i % 3) * 10}px`,
-                  animationDuration: `${2.2 + (i % 3) * 0.8}s`,
-                  animationDelay: `${i * 0.25}s`,
-                  filter: 'drop-shadow(0 4px 12px rgba(99, 102, 241, 0.45))',
-                }}
-              >
-                {emoji}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Floating Storybook & Object Elements (for Level 3 Games) */}
-        {(isTalkAndBuild || isDescribeScene || isObjectQuestL3) && (
-          <div className="absolute inset-0 pointer-events-none overflow-hidden">
-            {(isObjectQuestL3 ? ['🍎', '⚽', '📖', '🍊', '☕', '🔑', '⌚', '🎒'] : isDescribeScene ? ['🎬', '🎥', '🍿', '✨', '🌟', '🗣️', '💭', '⭐'] : ['🐿️', '📖', '🌰', '✨', '🌟', '🗣️', '🎈', '⭐']).map((emoji, i) => (
-              <div
-                key={i}
-                className="absolute animate-float"
-                style={{
-                  top: `${12 + (i * 11) % 76}%`,
-                  left: `${10 + (i * 13) % 80}%`,
-                  fontSize: `${28 + (i % 3) * 10}px`,
-                  animationDuration: `${2.2 + (i % 3) * 0.8}s`,
-                  animationDelay: `${i * 0.25}s`,
-                  filter: 'drop-shadow(0 4px 12px rgba(245, 158, 11, 0.45))',
-                }}
-              >
-                {emoji}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Floating Real-World Simulator Symbols (for Level 5 Games) */}
-        {(isSchoolDay || isCommunityTravel || isShoppingAdventure) && (
-          <div className="absolute inset-0 pointer-events-none overflow-hidden">
-            {(isSchoolDay
-              ? ['🏫', '🎒', '📚', '✏️', '🤝', '🌟', '🔔', '✨']
-              : isCommunityTravel
-              ? ['🚌', '🚏', '🎫', '🗺️', '🚦', '🌟', '💳', '✨']
-              : ['🛒', '🍎', '🥦', '🛍️', '💳', '🧾', '🌟', '✨']
-            ).map((emoji, i) => (
-              <div
-                key={i}
-                className="absolute animate-float"
-                style={{
-                  top: `${12 + (i * 11) % 76}%`,
-                  left: `${10 + (i * 13) % 80}%`,
-                  fontSize: `${28 + (i % 3) * 10}px`,
-                  animationDuration: `${2.2 + (i % 3) * 0.8}s`,
-                  animationDelay: `${i * 0.25}s`,
-                  filter: 'drop-shadow(0 4px 14px rgba(16, 185, 129, 0.45))',
-                }}
-              >
-                {emoji}
-              </div>
-            ))}
-          </div>
-        )}
-
         {/* Center Intro Card */}
         <motion.div
           initial={{ opacity: 0, scale: 0.94, y: 14 }}
@@ -438,8 +359,8 @@ export default function GameIntroOutro({
           className="relative glass-surface-elevated p-6 sm:p-8 max-w-lg w-full text-center z-10"
         >
           {/* Badge Icon with 3D Star Corner */}
-          <div className="relative w-24 h-24 mx-auto mb-4 rounded-3xl glass-pill bg-gradient-to-br from-amber-100/90 via-sky-100/90 to-rose-100/80 flex items-center justify-center text-5xl shadow-md border-2 border-white animate-float">
-            <span>{gameIcon}</span>
+          <div className="relative w-24 h-24 mx-auto mb-4 flex items-center justify-center animate-float">
+            <QuestGlyph gameId={gameId} size="xl" />
             <div className="absolute -top-5 -right-5 pointer-events-none drop-shadow-sm">
               <Suspense fallback={null}>
                 <Kid3DOrb variant="star" sizePx={52} interactive={false} />
@@ -475,21 +396,7 @@ export default function GameIntroOutro({
           </span>
 
           <h2 className="text-3xl font-bold font-[var(--font-display)] text-slate-900 tracking-tight mb-2">
-            {isBubbleHunt && '🎈 Bubble Hunt!'}
-            {isFollowStar && '⭐ Follow the Star!'}
-            {isPatternTrail && '✏️ Pattern Trail!'}
-            {isEmotionMirror && '🎭 Emotion Mirror!'}
-            {isBodySaysIt && '🧍 Body Says It!'}
-            {isObjectQuest && '🔍 Object Quest!'}
-            {isObjectQuestL3 && '🔍 Object Quest: See & Say!'}
-            {isTalkAndBuild && '🐿️ Talk & Build!'}
-            {isDescribeScene && '🎬 Describe the Scene!'}
-            {isLookPointShare && '👆 Look–Point–Share!'}
-            {isMyTurnYourTurn && '🔄 My Turn / Your Turn!'}
-            {isCopyMyMove && '🤹 Copy My Move!'}
-            {isSchoolDay && '🏫 School Day Simulator!'}
-            {isCommunityTravel && '🚌 Community Travel Simulator!'}
-            {isShoppingAdventure && '🛒 Shopping Adventure!'}
+            {gameTitle}
           </h2>
 
           <p className="text-sm font-medium text-slate-600 mb-6 max-w-sm mx-auto leading-relaxed">
@@ -565,7 +472,7 @@ export default function GameIntroOutro({
   // 2. OUTRO RENDERING (Grand Celebration with Balloons / Stars / Ribbons)
   // ───────────────────────────────────────────────────────────────────────────
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-lg select-none animate-fadeIn overflow-hidden">
+    <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-gradient-to-br from-[#F7FAFF]/95 via-white/92 to-[#EAF5FF]/95 backdrop-blur-lg select-none animate-fadeIn overflow-hidden">
       
       {/* ── Balloon Pop Outro: Massive Floating Balloon Fiesta ── */}
       {isBubbleHunt && (
@@ -604,21 +511,17 @@ export default function GameIntroOutro({
                   }}
                 />
                 {/* String */}
-                <div className="absolute -bottom-10 left-1/2 -translate-x-1/2 w-0.5 h-10 bg-white/50" />
-                {/* Cute smiling face */}
-                <div className="text-white text-xs font-black select-none opacity-80">
-                  ✨
-                </div>
+                <div className="absolute -bottom-10 left-1/2 -translate-x-1/2 w-0.5 h-10 bg-slate-400/50" />
+                <Sparkles className="w-3.5 h-3.5 text-white opacity-85" />
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {/* ── Follow the Star Outro: Cosmic Supernova Star Shower ── */}
+      {/* ── Follow the Star Outro: Cosmic Star Shower ── */}
       {isFollowStar && (
         <div className="absolute inset-0 pointer-events-none overflow-hidden">
-          {/* Pulsing Concentric Rings */}
           <div className="absolute inset-0 flex items-center justify-center">
             <div className="w-80 h-80 rounded-full border-4 border-amber-400/40 animate-ping" />
             <div
@@ -626,77 +529,33 @@ export default function GameIntroOutro({
               style={{ animationDelay: '0.4s' }}
             />
           </div>
-          {/* Shooting stars */}
-          {[...Array(30)].map((_, i) => (
+          {[...Array(16)].map((_, i) => (
             <div
               key={i}
-              className="absolute text-amber-300 animate-wiggle"
+              className="absolute animate-pulse"
               style={{
-                top: `${Math.random() * 95}%`,
-                left: `${Math.random() * 95}%`,
-                fontSize: `${18 + Math.random() * 32}px`,
-                filter: 'drop-shadow(0 0 16px rgba(251, 191, 36, 0.9))',
-                animationDuration: `${0.8 + Math.random() * 1.2}s`,
+                top: `${8 + (i * 19) % 84}%`,
+                left: `${7 + (i * 23) % 86}%`,
+                animationDuration: `${1.1 + (i % 3) * 0.6}s`,
               }}
             >
-              ⭐
+              <XpStarEmblem size={18 + (i % 3) * 8} />
             </div>
           ))}
         </div>
       )}
 
-      {/* ── Pattern Trail Outro: Rainbow Ribbon Streamers & Sparks ── */}
-      {isPatternTrail && (
-        <div className="absolute inset-0 pointer-events-none overflow-hidden">
-          {[...Array(32)].map((_, i) => (
-            <div
-              key={i}
-              className="absolute animate-float"
-              style={{
-                top: `${Math.random() * 90}%`,
-                left: `${Math.random() * 95}%`,
-                fontSize: `${20 + Math.random() * 26}px`,
-                animationDelay: `${Math.random() * 1.5}s`,
-              }}
-            >
-              {i % 4 === 0 ? '🎨' : i % 3 === 0 ? '✨' : i % 2 === 0 ? '🌈' : '✏️'}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* ── Level 5 Outro: Real-World Mastery Celebration ── */}
-      {(isSchoolDay || isCommunityTravel || isShoppingAdventure) && (
-        <div className="absolute inset-0 pointer-events-none overflow-hidden">
-          {(isSchoolDay
-            ? ['🏫', '🎒', '🏆', '📚', '🌟', '🤝']
-            : isCommunityTravel
-            ? ['🚌', '🚏', '🏆', '🎫', '🌟', '🗺️']
-            : ['🛒', '🛍️', '🏆', '🧾', '🌟', '🍎']
-          ).map((emoji, i) => (
-            <div
-              key={i}
-              className="absolute animate-float"
-              style={{
-                top: `${10 + (i * 15) % 80}%`,
-                left: `${8 + (i * 17) % 84}%`,
-                fontSize: `${24 + (i % 3) * 10}px`,
-                animationDelay: `${i * 0.22}s`,
-                filter: 'drop-shadow(0 0 14px rgba(251, 191, 36, 0.7))',
-              }}
-            >
-              {emoji}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Floating celebratory confetti */}
+      {/* Ambient Floating Celebratory Quest Medallions */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
-        <span className="absolute top-10 left-12 text-4xl animate-bounce">🎉</span>
-        <span className="absolute top-12 right-14 text-4xl animate-bounce" style={{ animationDelay: '0.3s' }}>✨</span>
-        <span className="absolute bottom-12 left-16 text-3xl animate-bounce" style={{ animationDelay: '0.6s' }}>🎊</span>
-        <span className="absolute bottom-14 right-16 text-3xl animate-bounce" style={{ animationDelay: '0.9s' }}>🎈</span>
+        <div className="absolute top-10 left-12 animate-bounce opacity-80">
+          <QuestGlyph gameId={gameId} size="md" />
+        </div>
+        <div className="absolute top-12 right-14 animate-bounce opacity-80" style={{ animationDelay: '0.3s' }}>
+          <XpStarEmblem size={36} />
+        </div>
+        <div className="absolute bottom-14 right-16 animate-bounce opacity-80" style={{ animationDelay: '0.6s' }}>
+          <QuestGlyph gameId={gameId} size="sm" />
+        </div>
       </div>
 
       {/* Center Outro Celebration Card */}
@@ -721,21 +580,21 @@ export default function GameIntroOutro({
 
         {/* Outro Title */}
         <h2 className="text-3xl sm:text-4xl font-bold font-[var(--font-display)] text-slate-900 tracking-tight mb-2">
-          {isBubbleHunt && '🎉 Balloon Pop Victory! 🎈'}
-          {isFollowStar && '🌟 Star Catcher Champion! ⭐'}
-          {isPatternTrail && '✨ Master Path Tracer! ✏️'}
-          {isEmotionMirror && '🎭 Emotion Mirror Master! 🌟'}
-          {isBodySaysIt && '🧍 Body Language Champion! 🌟'}
-          {isObjectQuest && '🔍 Object Detective Victory! 🌟'}
-          {isObjectQuestL3 && '🔍 Object Quest Champion! 🌟'}
-          {isTalkAndBuild && '🐿️ Fantastic Storyteller! 📖'}
-          {isDescribeScene && '🎬 Master Scene Narrator! 🌟'}
-          {isLookPointShare && '🌟 Joint Attention Champion! 👆'}
-          {isMyTurnYourTurn && '🔄 Patient Turn-Taking Master! 🚦'}
-          {isCopyMyMove && '🤹 Gesture & Pose Champion! 🌟'}
-          {isSchoolDay && '🏫 School Day Routine Hero! 🎒'}
-          {isCommunityTravel && '🚌 Community Travel Explorer! 🗺️'}
-          {isShoppingAdventure && '🛒 Supermarket Shopping Pro! 🛍️'}
+          {isBubbleHunt && 'Balloon Pop Victory!'}
+          {isFollowStar && 'Star Catcher Champion!'}
+          {isPatternTrail && 'Master Path Tracer!'}
+          {isEmotionMirror && 'Emotion Mirror Master!'}
+          {isBodySaysIt && 'Body Language Champion!'}
+          {isObjectQuest && 'Object Detective Victory!'}
+          {isObjectQuestL3 && 'Object Quest Champion!'}
+          {isTalkAndBuild && 'Fantastic Storyteller!'}
+          {isDescribeScene && 'Master Scene Narrator!'}
+          {isLookPointShare && 'Joint Attention Champion!'}
+          {isMyTurnYourTurn && 'Patient Turn-Taking Master!'}
+          {isCopyMyMove && 'Gesture & Pose Champion!'}
+          {isSchoolDay && 'School Day Routine Hero!'}
+          {isCommunityTravel && 'Community Travel Explorer!'}
+          {isShoppingAdventure && 'Supermarket Shopping Pro!'}
         </h2>
 
         {/* Personalized Praise */}

@@ -1,13 +1,13 @@
 import { Link } from 'react-router-dom'
 import { useState, useEffect, lazy, Suspense } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, LayoutGrid, Target, CheckCircle2, Wind } from 'lucide-react'
+import { ArrowLeft, LayoutGrid, Target, CheckCircle2, Wind, Compass } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useSensoryStore } from '../store/sensoryStore'
 import { getGameById, LEVEL_INFO } from '../data/games'
 import { apiGetStudentAssignments, apiGetStudentProfile } from '../api/client'
 import { SkeletonCard } from '../components/SkeletonLoader'
-import NutmegMascot from '../components/NutmegMascot'
+import QuestGlyph, { SkillSparkMark, XpStarEmblem } from '../components/QuestGlyph'
 import PremiumGameCard from '../components/PremiumGameCard'
 import SquirrelGuideCompanion, { type SquirrelGuideTarget } from '../components/SquirrelGuideCompanion'
 import CalmBreatherModal from '../components/CalmBreatherModal'
@@ -79,7 +79,7 @@ export default function GameLibrary() {
           </Link>
 
           <div className="flex items-center gap-2">
-            <NutmegMascot mood="happy" size="sm" interactive={false} />
+            <SkillSparkMark size={36} animated />
             <span className="font-[var(--font-display)] font-bold text-lg text-slate-900">
               Skill<span className="text-[#58CC02]">Spark</span>
             </span>
@@ -112,7 +112,7 @@ export default function GameLibrary() {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="hidden sm:flex items-center justify-center shrink-0 -my-2">
-                <Suspense fallback={<span className="text-3xl">💎</span>}>
+                <Suspense fallback={<XpStarEmblem size={40} />}>
                   <Kid3DOrb variant="gem" sizePx={70} ariaLabel="Interactive Quest Crystal" />
                 </Suspense>
               </div>
@@ -164,7 +164,7 @@ export default function GameLibrary() {
               }}
               className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all cursor-pointer ${
                 levelFilter === 'all'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                  ? 'bg-[#0284C7] text-white border-[#30BBFA] shadow-sm'
                   : 'bg-white/80 text-slate-600 border-slate-200 hover:bg-white'
               }`}
             >
@@ -266,7 +266,7 @@ export default function GameLibrary() {
                 selector: '[data-guide="active-mission"]',
                 label: `Play ${activeGame.name}`,
                 message: `Here is your next adventure "${activeGame.name}". Tap Play when ready.`,
-                icon: activeGame.icon,
+                icon: <QuestGlyph gameId={activeGame.id} size="sm" framed={false} className="!w-4 !h-4" />,
               },
             ]
             : []),
@@ -275,7 +275,7 @@ export default function GameLibrary() {
             selector: '[data-guide="library-filters"]',
             label: 'Filter Quests',
             message: 'Switch between All, Ready, and Mastered quests here.',
-            icon: '🔍',
+            icon: <Compass className="w-3.5 h-3.5 text-sky-600" />,
           },
         ]
         return (

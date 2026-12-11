@@ -8,20 +8,39 @@ import GameIntroOutro from '../components/GameIntroOutro'
 import NutmegMascot from '../components/NutmegMascot'
 import { PremiumSceneArtwork, getPremiumCardTheme } from '../components/PremiumGameCard'
 import SquirrelGuideCompanion from '../components/SquirrelGuideCompanion'
+import QuestGlyph, { CalmLeafIcon, XpStarEmblem } from '../components/QuestGlyph'
 import { AmbientAuroraBg, TiltCard3D } from '../components/PremiumMotion'
 
 const Nutmeg3D = lazy(() => import('../components/Nutmeg3D'))
 import {
+  AlertTriangle,
   ArrowLeft,
   Camera,
   Mic,
   Box,
   CheckCircle2,
+  ClipboardList,
+  Coffee,
+  Compass,
+  Flame,
+  Gamepad2,
   Play,
   Monitor,
   GraduationCap,
   Target,
   Hand,
+  Home,
+  Lock,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Wind,
+  X,
+  Zap,
 } from 'lucide-react'
 import {
   playTapSound,
@@ -442,11 +461,14 @@ export default function GameLaunch() {
     return (
       <div className="min-h-screen bg-playground flex items-center justify-center p-6">
         <div className="fun-card-flat p-10 text-center max-w-md animate-bounceIn">
-          <div className="text-6xl mb-4">😕</div>
+          <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-center mx-auto mb-4 text-sky-600">
+            <Compass className="w-8 h-8" />
+          </div>
           <h2 className="font-[var(--font-fun)] font-bold text-2xl mb-2">Game Not Found!</h2>
           <p className="text-[var(--color-text-light)] text-sm mb-6">We couldn't find that game. It might not be ready yet!</p>
-          <Link to="/kid/games" className="btn-fun btn-fun-md bg-ocean text-white shadow-lg no-underline">
-            🎮 Back to Games
+          <Link to="/kid/games" className="btn-fun btn-fun-md bg-ocean text-white shadow-lg no-underline inline-flex items-center gap-2">
+            <Gamepad2 className="w-4 h-4" />
+            <span>Back to Games</span>
           </Link>
         </div>
       </div>
@@ -473,7 +495,9 @@ export default function GameLaunch() {
     return (
       <div className="min-h-screen bg-playground flex items-center justify-center p-6">
         <div className="fun-card-flat p-10 text-center max-w-lg animate-bounceIn bg-white rounded-3xl shadow-xl border-3 border-amber-300 space-y-4">
-          <div className="text-6xl animate-bounce">🛡️</div>
+          <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto text-amber-600">
+            <ShieldCheck className="w-9 h-9" />
+          </div>
           <div className="inline-block px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-900 border border-amber-300">
             Personalized Quest Mode
           </div>
@@ -484,12 +508,14 @@ export default function GameLaunch() {
           </p>
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
             {activeGame && (
-              <Link to={`/kid/games/${activeGame.id}`} className="btn-fun bg-emerald-500 hover:bg-emerald-600 text-white font-extrabold px-6 py-3 shadow-md no-underline">
-                🚀 Play Active Mission ({activeGame.name})
+              <Link to={`/kid/games/${activeGame.id}`} className="btn-fun bg-emerald-500 hover:bg-emerald-600 text-white font-extrabold px-6 py-3 shadow-md no-underline inline-flex items-center gap-2">
+                <Play className="w-4 h-4 fill-current" />
+                <span>Play Active Mission ({activeGame.name})</span>
               </Link>
             )}
-            <Link to="/kid" className="btn-fun bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-5 py-3 no-underline border border-slate-300">
-              🏠 My Quest Path
+            <Link to="/kid" className="btn-fun bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-5 py-3 no-underline border border-slate-300 inline-flex items-center gap-2">
+              <Home className="w-4 h-4" />
+              <span>My Quest Path</span>
             </Link>
           </div>
         </div>
@@ -502,7 +528,9 @@ export default function GameLaunch() {
     return (
       <div className="min-h-screen bg-playground flex items-center justify-center p-6">
         <div className="fun-card-flat p-10 text-center max-w-lg animate-bounceIn bg-white rounded-3xl shadow-xl border-3 border-blue-300 space-y-4">
-          <div className="text-6xl animate-bounce">🔒</div>
+          <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-center mx-auto text-sky-600">
+            <Lock className="w-8 h-8" />
+          </div>
           <div className="inline-block px-3 py-1 rounded-full text-xs font-black bg-blue-100 text-blue-900 border border-blue-300">
             Step #{thisAssignment?.sequence_order} Locked
           </div>
@@ -513,12 +541,14 @@ export default function GameLaunch() {
           </p>
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
             {activeGame && (
-              <Link to={`/kid/games/${activeGame.id}`} className="btn-fun bg-blue-600 hover:bg-blue-700 text-white font-extrabold px-6 py-3 shadow-md no-underline">
-                ▶ Play Current Step ({activeGame.name})
+              <Link to={`/kid/games/${activeGame.id}`} className="btn-fun bg-blue-600 hover:bg-blue-700 text-white font-extrabold px-6 py-3 shadow-md no-underline inline-flex items-center gap-2">
+                <Play className="w-4 h-4 fill-current" />
+                <span>Play Current Step ({activeGame.name})</span>
               </Link>
             )}
-            <Link to="/kid" className="btn-fun bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-5 py-3 no-underline border border-slate-300">
-              🏠 Back to Quest Path
+            <Link to="/kid" className="btn-fun bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-5 py-3 no-underline border border-slate-300 inline-flex items-center gap-2">
+              <Home className="w-4 h-4" />
+              <span>Back to Quest Path</span>
             </Link>
           </div>
         </div>
@@ -664,17 +694,21 @@ export default function GameLaunch() {
         : 'Level 5 3D Supermarket'
 
     return (
-      <div className="fixed inset-0 bg-slate-950 z-50 flex flex-col select-none">
-        <div className="h-14 bg-slate-900 border-b border-slate-700/60 px-6 flex items-center justify-between z-50">
+      <div className="fixed inset-0 bg-[#F7FAFF] hero-mesh-bg z-50 flex flex-col select-none">
+        <div className="relative h-14 bg-white/92 backdrop-blur-xl border-b border-slate-200/80 px-6 flex items-center justify-between z-50 shadow-sm">
+          <div
+            className="absolute top-0 left-0 right-0 h-[3px]"
+            style={{ background: `linear-gradient(90deg, ${levelInfo.color}, #1CB0F6, #58CC02)` }}
+          />
           <div className="flex items-center gap-3">
-            <span className="text-2xl">{game.icon}</span>
-            <span className="text-white font-[var(--font-fun)] font-bold text-base">
+            <QuestGlyph gameId={game.id} size="sm" />
+            <span className="text-slate-900 font-[var(--font-fun)] font-bold text-base">
               {game.name}
             </span>
-            <span className="badge-fun bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs">
+            <span className="badge-fun bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs">
               {badgeLabel}
             </span>
-            <span className="hidden lg:inline-flex items-center px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-slate-300 text-[11px] font-bold">
+            <span className="hidden lg:inline-flex items-center px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold">
               WASD / Arrows + Drag to Look • E / Click to Interact
             </span>
           </div>
@@ -687,7 +721,7 @@ export default function GameLaunch() {
               className="glass-btn-3d glass-btn-blue text-xs px-3 py-2 flex items-center gap-1.5 cursor-pointer"
               title="Restart 3D simulation"
             >
-              <span>🔄</span>
+              <RefreshCw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Restart 3D</span>
             </button>
             <button
@@ -698,7 +732,7 @@ export default function GameLaunch() {
               className="glass-btn-3d glass-btn-amber text-xs px-3.5 py-2 flex items-center gap-1.5 cursor-pointer"
               title="Take a sensory pause"
             >
-              <span>☕</span>
+              <Coffee className="w-3.5 h-3.5" />
               <span>Take a Break</span>
             </button>
             <button
@@ -706,9 +740,10 @@ export default function GameLaunch() {
                 playTapSound()
                 handleFinish()
               }}
-              className="glass-btn-3d glass-btn-green text-xs px-4 py-2 cursor-pointer"
+              className="glass-btn-3d glass-btn-green text-xs px-4 py-2 flex items-center gap-1.5 cursor-pointer"
             >
-              ✅ I&apos;m Done!
+              <CheckCircle2 className="w-4 h-4" />
+              <span>I&apos;m Done!</span>
             </button>
             <button
               onClick={async () => {
@@ -720,17 +755,18 @@ export default function GameLaunch() {
                   setGameState('launch')
                 }
               }}
-              className="px-3.5 py-2 rounded-xl bg-rose-500/90 hover:bg-rose-500 border border-rose-300/40 text-xs text-white font-bold shadow-md transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-rose-500/90 hover:bg-rose-500 border border-rose-300/40 text-xs text-white font-bold shadow-md transition-colors cursor-pointer inline-flex items-center gap-1"
               title="Exit Game"
             >
-              ✕ {role === 'teacher' ? 'Exit Test' : 'Exit'}
+              <X className="w-3.5 h-3.5" />
+              <span>{role === 'teacher' ? 'Exit Test' : 'Exit'}</span>
             </button>
           </div>
         </div>
         <iframe
           key={iframeKey}
           src={iframeSrc}
-          className="flex-1 w-full border-none bg-black"
+          className="flex-1 w-full border-none bg-[#F7FAFF]"
           title={game.name}
           allow="autoplay; camera; microphone"
           sandbox="allow-scripts allow-same-origin"
@@ -751,14 +787,15 @@ export default function GameLaunch() {
 
         {/* Sensory Break Modal for 3D Embedded Games */}
         {isPaused && (
-          <div className="fixed inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-6 animate-fadeIn">
+          <div className="fixed inset-0 z-[100] bg-white/75 backdrop-blur-md flex items-center justify-center p-6 animate-fadeIn">
             <div className="max-w-md w-full bg-white rounded-3xl p-8 text-center shadow-2xl border-4 border-teal-300 animate-bounceIn space-y-5">
-              <div className="w-24 h-24 mx-auto rounded-full bg-teal-50 border-4 border-teal-200 flex items-center justify-center text-5xl animate-pulse">
-                ☕
+              <div className="w-24 h-24 mx-auto rounded-full bg-teal-50 border-4 border-teal-200 flex items-center justify-center text-teal-600 animate-pulse">
+                <Wind className="w-11 h-11" />
               </div>
               <div>
-                <h2 className="text-2xl font-black font-[var(--font-fun)] text-slate-800">
-                  Sensory Break Time 🌿
+                <h2 className="text-2xl font-black font-[var(--font-fun)] text-slate-800 flex items-center justify-center gap-2">
+                  <span>Sensory Break Time</span>
+                  <CalmLeafIcon size={22} />
                 </h2>
                 <p className="text-sm font-semibold text-teal-700 mt-1">
                   Take all the time you need. There is no rush!
@@ -766,7 +803,7 @@ export default function GameLaunch() {
               </div>
               <div className="p-4 bg-teal-50 rounded-2xl border border-teal-100 flex flex-col items-center">
                 <div className="w-12 h-12 rounded-full bg-teal-300/60 animate-ping mb-2" style={{ animationDuration: '3s' }} />
-                <span className="text-xs font-bold text-teal-800">Breathe in slowly... and breathe out gently 🌸</span>
+                <span className="text-xs font-bold text-teal-800">Breathe in slowly... and breathe out gently</span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
                 Drink some water, stretch your fingers, or just look away from the screen for a moment.
@@ -777,9 +814,10 @@ export default function GameLaunch() {
                     playTapSound()
                     setIsPaused(false)
                   }}
-                  className="btn-3d btn-3d-teal flex-1 py-3 text-sm text-white font-extrabold cursor-pointer"
+                  className="btn-3d btn-3d-teal flex-1 py-3 text-sm text-white font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
-                  ▶ Ready to Play!
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Ready to Play!</span>
                 </button>
                 <button
                   onClick={() => {
@@ -787,9 +825,10 @@ export default function GameLaunch() {
                     setIsPaused(false)
                     handleFinish()
                   }}
-                  className="btn-3d btn-3d-amber flex-1 py-3 text-amber-950 font-bold text-xs cursor-pointer"
+                  className="btn-3d btn-3d-amber flex-1 py-3 text-amber-950 font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
-                  ⭐ Save & Finish
+                  <XpStarEmblem size={15} />
+                  <span>Save &amp; Finish</span>
                 </button>
               </div>
             </div>
@@ -804,19 +843,23 @@ export default function GameLaunch() {
     const streamUrl = `${getGameStreamUrl(game.id, effectiveChildId)}${streamKey ? `&_k=${streamKey}` : ''}`
 
     return (
-      <div ref={playerContainerRef} className="fixed inset-0 bg-[#0F172A] z-50 flex flex-col select-none">
+      <div ref={playerContainerRef} className="fixed inset-0 bg-[#F7FAFF] hero-mesh-bg z-50 flex flex-col select-none">
         {/* Top Control Bar */}
-        <header className="h-16 px-6 bg-slate-900/95 backdrop-blur border-b border-slate-700/80 flex items-center justify-between text-white shadow-md">
+        <header className="relative z-20 h-16 px-6 bg-white/92 backdrop-blur-xl border-b border-slate-200/80 flex items-center justify-between text-slate-900 shadow-sm">
+          <div
+            className="absolute top-0 left-0 right-0 h-[3px]"
+            style={{ background: `linear-gradient(90deg, ${levelInfo.color}, #1CB0F6, #58CC02)` }}
+          />
           <div className="flex items-center gap-3">
-            <span className="text-3xl animate-float">{game.icon}</span>
+            <QuestGlyph gameId={game.id} size="md" />
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="font-[var(--font-fun)] font-extrabold text-lg leading-tight tracking-wide">{game.name}</h2>
+                <h2 className="font-[var(--font-fun)] font-extrabold text-lg leading-tight tracking-wide text-slate-900">{game.name}</h2>
                 <span className="badge-fun text-xs text-white" style={{ backgroundColor: levelInfo.color }}>
                   Level {game.level}
                 </span>
               </div>
-              <span className="text-xs text-sky-300/80 font-medium">{levelInfo.name} • Live in this Window</span>
+              <span className="text-xs text-sky-600 font-semibold">{levelInfo.name} • Live in this Window</span>
             </div>
           </div>
 
@@ -824,22 +867,24 @@ export default function GameLaunch() {
           <div className="flex items-center gap-2.5">
             <div
               key={scorePopKey}
-              className="flex items-center gap-2 bg-emerald-950/90 border-2 border-emerald-400/60 px-3.5 py-1.5 rounded-2xl text-emerald-300 font-bold text-sm shadow-md animate-bounceIn"
+              className="flex items-center gap-2 bg-emerald-50 border-2 border-emerald-300 px-3.5 py-1.5 rounded-2xl text-emerald-800 font-bold text-sm shadow-sm animate-bounceIn"
             >
-              <span className="text-lg">⭐</span>
+              <XpStarEmblem size={18} />
               <span>Score:</span>
-              <span className="text-white text-base font-extrabold">{streamStats.score}</span>
+              <span className="text-emerald-950 text-base font-extrabold">{streamStats.score}</span>
             </div>
             {streamStats.streak > 1 && (
-              <div className="hidden sm:flex items-center gap-1.5 bg-amber-950/80 border border-amber-400/50 px-3 py-1.5 rounded-2xl text-amber-300 font-bold text-xs animate-pulse">
-                <span>🔥</span>
+              <div className="hidden sm:flex items-center gap-1.5 bg-amber-50 border border-amber-300 px-3 py-1.5 rounded-2xl text-amber-800 font-bold text-xs animate-pulse">
+                <Flame className="w-3.5 h-3.5 text-[#FF9600] fill-[#FF9600]" />
                 <span>x{streamStats.streak} Streak!</span>
               </div>
             )}
-            <div className="hidden md:flex items-center gap-1.5 bg-sky-950/80 border border-sky-400/40 px-3 py-1.5 rounded-2xl text-sky-300 font-semibold text-xs shadow">
-              <span className="text-emerald-400 font-bold">⚡ {streamStats.fps || 30} FPS</span>
-              <span className="text-slate-500">•</span>
-              <span className="text-sky-200">{streamStats.resolution || '720p HD'}</span>
+            <div className="hidden md:flex items-center gap-1.5 bg-sky-50 border border-sky-200 px-3 py-1.5 rounded-2xl text-sky-800 font-semibold text-xs shadow-xs">
+              <span className="text-emerald-600 font-bold inline-flex items-center gap-1">
+                <Zap className="w-3.5 h-3.5 fill-current" /> {streamStats.fps || 30} FPS
+              </span>
+              <span className="text-slate-300">•</span>
+              <span className="text-sky-700">{streamStats.resolution || '720p HD'}</span>
             </div>
           </div>
 
@@ -850,11 +895,12 @@ export default function GameLaunch() {
                 playFilterSelectSound()
                 setIsMuted(m => !m)
               }}
-              className={`btn-3d text-xs px-3.5 py-2 ${isMuted ? 'btn-3d-slate text-slate-400' : 'btn-3d-blue text-sky-100'
+              className={`btn-3d text-xs px-3.5 py-2 flex items-center gap-1.5 ${isMuted ? 'btn-3d-slate text-slate-500' : 'btn-3d-blue text-white'
                 }`}
               title={isMuted ? 'Unmute game sounds & voice' : 'Mute game sounds & voice'}
             >
-              <span>{isMuted ? '🔇 Muted' : '🔊 SFX ON'}</span>
+              {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              <span>{isMuted ? 'Muted' : 'SFX ON'}</span>
             </button>
             <button
               onClick={() => {
@@ -865,7 +911,7 @@ export default function GameLaunch() {
               className="btn-3d btn-3d-amber text-xs px-3.5 py-2 text-amber-950 flex items-center gap-1.5"
               title="Reload game engine and camera"
             >
-              <span className={isReloading ? 'animate-spin' : ''}>🔄</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isReloading ? 'animate-spin' : ''}`} />
               <span>{isReloading ? 'Reloading...' : 'Reload'}</span>
             </button>
             <button
@@ -876,7 +922,8 @@ export default function GameLaunch() {
               className="btn-3d btn-3d-slate text-xs px-3.5 py-2 text-slate-700 flex items-center gap-1.5"
               title="Toggle Fit or Fill screen size"
             >
-              <span>{viewMode === 'fill' ? '📺 Fit (16:9)' : '🔲 Fill Screen'}</span>
+              <Monitor className="w-3.5 h-3.5" />
+              <span>{viewMode === 'fill' ? 'Fit (16:9)' : 'Fill Screen'}</span>
             </button>
             <button
               onClick={() => {
@@ -886,7 +933,7 @@ export default function GameLaunch() {
               className="btn-3d btn-3d-teal text-xs px-3.5 py-2 text-white flex items-center gap-1.5"
               title="Take a sensory pause"
             >
-              <span>☕</span>
+              <Coffee className="w-3.5 h-3.5" />
               <span>Take a Break</span>
             </button>
             <button
@@ -897,7 +944,8 @@ export default function GameLaunch() {
               className="btn-3d btn-3d-slate text-xs px-3 py-2 text-slate-700 flex items-center gap-1.5"
               title="Toggle Fullscreen"
             >
-              <span>{isFullscreen ? '✕ Normal' : '⛶ Fullscreen'}</span>
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span>{isFullscreen ? 'Normal' : 'Fullscreen'}</span>
             </button>
             <button
               onClick={() => {
@@ -906,8 +954,8 @@ export default function GameLaunch() {
               }}
               className="btn-3d btn-3d-green text-sm px-5 py-2 text-white flex items-center gap-1.5"
             >
-              <span>✅</span>
-              <span>I'm Done!</span>
+              <CheckCircle2 className="w-4 h-4" />
+              <span>I&apos;m Done!</span>
             </button>
             <button
               onClick={async () => {
@@ -919,40 +967,42 @@ export default function GameLaunch() {
                   setGameState('launch')
                 }
               }}
-              className="btn-3d btn-3d-rose text-xs px-3.5 py-2 text-white font-black"
+              className="btn-3d btn-3d-rose text-xs px-3.5 py-2 text-white font-black inline-flex items-center gap-1"
               title={role === 'teacher' ? 'Exit test to Teacher Dashboard' : 'Exit to menu'}
             >
-              ✕ {role === 'teacher' ? 'Exit Test' : ''}
+              <X className="w-3.5 h-3.5" />
+              {role === 'teacher' && <span>Exit Test</span>}
             </button>
           </div>
         </header>
 
         {/* TEACCH Visual Schedule Strip */}
-        <div className="bg-slate-950/95 border-b border-slate-800 px-6 py-2 flex items-center justify-between text-xs font-bold text-slate-300">
+        <div className="bg-white/85 backdrop-blur border-b border-slate-200/80 px-6 py-2 flex items-center justify-between text-xs font-bold text-slate-600">
           <div className="flex items-center gap-2">
             <span className="text-[10px] uppercase font-black tracking-widest text-slate-400">Activity Schedule:</span>
             <div className="flex items-center gap-2">
-              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/90 text-emerald-300 border border-emerald-500/50 text-[11px] font-bold">
-                <span>✓</span> 1. Warm-Up & Mic Ready
+              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
+                <CheckCircle2 className="w-3.5 h-3.5" /> 1. Warm-Up &amp; Mic Ready
               </span>
-              <span className="text-slate-600 font-black">→</span>
-              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-500/25 text-sky-200 border border-sky-400/70 text-[11px] font-black animate-pulse shadow-xs">
-                <span>🎯</span> 2. Active Quest Play
+              <span className="text-slate-300 font-black">→</span>
+              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-50 text-sky-800 border border-sky-300 text-[11px] font-black animate-pulse shadow-xs">
+                <Target className="w-3.5 h-3.5 text-[#1CB0F6]" /> 2. Active Quest Play
               </span>
-              <span className="text-slate-600 font-black">→</span>
-              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 text-slate-400 border border-slate-700 text-[11px]">
-                <span>⭐</span> 3. Star Celebration
+              <span className="text-slate-300 font-black">→</span>
+              <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[11px]">
+                <XpStarEmblem size={13} /> 3. Star Celebration
               </span>
             </div>
           </div>
-          <span className="text-[11px] text-slate-400 hidden lg:inline">
-            Tap <strong className="text-emerald-400">"✅ I'm Done!"</strong> whenever you want to finish and collect your stars!
+          <span className="text-[11px] text-slate-500 hidden lg:inline">
+            Tap <strong className="text-emerald-700">&quot;I&apos;m Done!&quot;</strong> whenever you want to finish and collect your stars!
           </span>
         </div>
 
-        {/* Live Game Stream Area — Strictly 16:9 Native Aspect Ratio Canvas */}
-        <div className="flex-1 relative bg-slate-950 flex items-center justify-center p-2 sm:p-4 overflow-hidden w-full h-full">
-          <div className="relative aspect-[16/9] w-full max-w-[calc((100vh-4.5rem)*16/9)] max-h-[calc(100vh-4.5rem)] bg-black rounded-2xl overflow-hidden shadow-2xl border border-slate-700/50 flex items-center justify-center group">
+        {/* Live Game Stream Area — Bright Frosted Daylight Stage Around 16:9 Canvas */}
+        <div className="flex-1 relative bg-[#F7FAFF] hero-mesh-bg flex items-center justify-center p-2 sm:p-4 overflow-hidden w-full h-full">
+          <div className="p-2 sm:p-2.5 rounded-[2rem] bg-white/80 backdrop-blur-xl border-2 border-white shadow-[0_28px_70px_-18px_rgba(28,176,246,0.22)] flex items-center justify-center max-w-[calc((100vh-4.5rem)*16/9)] max-h-[calc(100vh-4.5rem)] w-full">
+            <div className="relative aspect-[16/9] w-full bg-white rounded-2xl overflow-hidden flex items-center justify-center group">
             <img
               src={streamUrl}
               alt={`${game.name} live camera stream`}
@@ -980,12 +1030,12 @@ export default function GameLaunch() {
 
             {/* Connecting / Loading Feedback Overlay */}
             {!isStreamLoaded && stage === 'active' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-sm z-10 pointer-events-none">
-                <div className="w-14 h-14 border-4 border-amber-400 border-t-transparent rounded-full animate-spin mb-4"></div>
-                <p className="text-white font-[var(--font-fun)] font-bold text-lg animate-pulse">
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/92 backdrop-blur-md z-10 pointer-events-none">
+                <div className="w-14 h-14 border-4 border-[#1CB0F6] border-t-transparent rounded-full animate-spin mb-4"></div>
+                <p className="text-slate-900 font-[var(--font-fun)] font-bold text-lg animate-pulse">
                   Starting {game.name}...
                 </p>
-                <p className="text-sky-300/80 text-xs mt-1 font-medium">Connecting camera & high-FPS video stream</p>
+                <p className="text-sky-600 text-xs mt-1 font-semibold">Connecting camera &amp; high-FPS video stream</p>
               </div>
             )}
 
@@ -1015,13 +1065,13 @@ export default function GameLaunch() {
             )}
 
             {/* In-stream interaction banner */}
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-950/90 backdrop-blur-xl px-6 py-2.5 rounded-full border-2 border-white/20 text-white text-xs font-bold flex items-center gap-3 shadow-2xl pointer-events-auto">
-              <span className="flex items-center gap-2 text-emerald-300 font-black">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping"></span>
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-white/90 backdrop-blur-2xl px-6 py-2.5 rounded-full border border-white ring-1 ring-slate-200/80 text-slate-800 text-xs font-bold flex items-center gap-3 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.18)] pointer-events-auto">
+              <span className="flex items-center gap-2 text-emerald-700 font-black">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
                 <span>30+ FPS HD Hardware Stream</span>
               </span>
-              <span className="text-white/30">•</span>
-              <div className="flex items-center gap-2 text-sky-200">
+              <span className="text-slate-300">•</span>
+              <div className="flex items-center gap-2 text-slate-700">
                 {liveSpeech && (
                   <span className="flex items-center gap-1 text-amber-300 animate-pulse">
                     <span className="inline-block w-1.5 h-3 bg-amber-400 rounded-full animate-bounce" />
@@ -1031,75 +1081,77 @@ export default function GameLaunch() {
                 )}
                 <span>
                   {game.id === 'emotion-mirror'
-                      ? '🎭 Mirror the face (or tap top-right card) to unlock magical AR props!'
+                      ? 'Mirror the face (or tap top-right card) to unlock magical AR props!'
                       : game.id === 'body-says-it'
-                          ? '🧍 Watch body clues & hold 1–4 fingers (or tap an option card)!'
+                          ? 'Watch body clues & hold 1–4 fingers (or tap an option card)!'
                           : game.id === 'object-quest'
                             ? liveSpeech
-                              ? `🗣️ Hearing: "${liveSpeech}"`
+                              ? `Hearing: "${liveSpeech}"`
                               : isListeningMic
-                                  ? '🎙️ Mic Active • Hold object or tap Scan to discover everyday items!'
-                                  : '🔍 Show object to camera, tap Scan, or speak/tap the matching card!'
+                                  ? 'Mic Active • Hold object or tap Scan to discover everyday items!'
+                                  : 'Show object to camera, tap Scan, or speak/tap the matching card!'
                             : game.id === 'talk-and-build'
                               ? liveSpeech
-                                ? `🗣️ Hearing: "${liveSpeech}"`
+                                ? `Hearing: "${liveSpeech}"`
                                 : isListeningMic
-                                  ? '🎙️ Mic Active • Speak aloud or tap a candy button!'
-                                  : '🐿️ Talk to Nutmeg the Squirrel or tap your answers!'
+                                  ? 'Mic Active • Speak aloud or tap a candy button!'
+                                  : 'Talk to Nutmeg the Squirrel or tap your answers!'
                               : game.id === 'describe-the-scene'
                                 ? liveSpeech
-                                  ? `🗣️ Hearing: "${liveSpeech}"`
+                                  ? `Hearing: "${liveSpeech}"`
                                   : isListeningMic
-                                    ? '🎙️ Mic Active • Describe what you see in the video or tap a card!'
-                                    : '🎬 Watch the scene and describe it aloud or tap a starter card!'
+                                    ? 'Mic Active • Describe what you see in the video or tap a card!'
+                                    : 'Watch the scene and describe it aloud or tap a starter card!'
                                 : game.id === 'object-quest-see-say' || game.id === 'object-quest-3'
                                   ? liveSpeech
-                                    ? `🗣️ Hearing: "${liveSpeech}"`
+                                    ? `Hearing: "${liveSpeech}"`
                                     : isListeningMic
-                                      ? "🎙️ Mic Active • Say the object's name or tap a candy card!"
-                                      : "🔍 Look at the video and say what you see, or tap a candy card!"
+                                      ? "Mic Active • Say the object's name or tap a candy card!"
+                                      : "Look at the video and say what you see, or tap a candy card!"
                                   : game.id === 'look-point-share' || game.id.includes('point')
                                     ? (evaluationStats as any)?.target_animal
-                                      ? `👉 Point to the ${String((evaluationStats as any).target_animal).toUpperCase()}!`
-                                      : '👆 Point with your index finger at the animal, or tap it on screen!'
+                                      ? `Point to the ${String((evaluationStats as any).target_animal).toUpperCase()}!`
+                                      : 'Point with your index finger at the animal, or tap it on screen!'
                                     : game.id === 'my-turn-your-turn' || game.id.includes('turn')
                                       ? (evaluationStats as any)?.turn_state === 'green'
-                                        ? '🟢 GREEN LIGHT! RAISE YOUR HAND OR TAP NOW!'
+                                        ? 'GREEN LIGHT! RAISE YOUR HAND OR TAP NOW!'
                                         : (evaluationStats as any)?.turn_state === 'red'
-                                          ? '🛑 RED LIGHT! Keep still and wait for GREEN!'
-                                          : '🚦 Watch the signal light and take turns!'
+                                          ? 'RED LIGHT! Keep still and wait for GREEN!'
+                                          : 'Watch the signal light and take turns!'
                                       : game.id === 'copy-my-move' || game.id.includes('copy') || game.id.includes('echo')
                                         ? (evaluationStats as any)?.current_gesture
-                                          ? `🤹 Do this: ${String((evaluationStats as any).current_gesture)} (or tap Practice / Skip)!`
-                                          : '🤹 Mirror the pose in front of the camera or tap Practice!'
+                                          ? `Do this: ${String((evaluationStats as any).current_gesture)} (or tap Practice / Skip)!`
+                                          : 'Mirror the pose in front of the camera or tap Practice!'
                                         : game.id === 'follow-the-star'
-                                          ? '⭐ Keep your nose reticle (or tap) on the glowing Starlight!'
+                                          ? 'Keep your nose reticle (or tap) on the glowing Starlight!'
                                           : game.id === 'pattern-trail'
-                                            ? '✏️ Follow the glowing firefly orb along the path or tap to advance!'
-                                            : '🫧 Pinch thumb + index (or tap) — every 5th balloon is a Golden Star!'}
+                                            ? 'Follow the glowing firefly orb along the path or tap to advance!'
+                                            : 'Pinch thumb + index (or tap) — every 5th balloon is a Golden Star!'}
                 </span>
               </div>
-              <span className="text-white/30">•</span>
+              <span className="text-slate-300">•</span>
               <button
                 onClick={() => setViewMode(v => v === 'fill' ? 'fit' : 'fill')}
-                className="px-2.5 py-0.5 bg-sky-500/20 hover:bg-sky-500/30 rounded-md text-sky-300 transition-colors cursor-pointer text-xs font-semibold"
+                className="px-2.5 py-0.5 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md text-sky-700 transition-colors cursor-pointer text-xs font-semibold"
               >
                 {viewMode === 'fill' ? 'Fit Aspect' : 'Fill Viewport'}
               </button>
+            </div>
             </div>
           </div>
         </div>
 
         {/* Sensory Break Modal for Stream */}
         {isPaused && (
-          <div className="fixed inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-6 animate-fadeIn">
+          <div className="fixed inset-0 z-[100] bg-white/75 backdrop-blur-md flex items-center justify-center p-6 animate-fadeIn">
             <div className="max-w-md w-full bg-white rounded-3xl p-8 text-center shadow-2xl border-4 border-teal-300 animate-bounceIn space-y-5">
-              <div className="w-24 h-24 mx-auto rounded-full bg-teal-50 border-4 border-teal-200 flex items-center justify-center text-5xl animate-pulse">
-                ☕
+              <div className="w-24 h-24 mx-auto rounded-full bg-teal-50 border-4 border-teal-200 flex items-center justify-center text-teal-600 animate-pulse">
+                <Wind className="w-11 h-11" />
               </div>
               <div>
-                <h2 className="text-2xl font-black font-[var(--font-fun)] text-slate-800">
-                  Sensory Break Time 🌿
+                <h2 className="text-2xl font-black font-[var(--font-fun)] text-slate-800 flex items-center justify-center gap-2">
+                  <span>Sensory Break Time</span>
+                  <CalmLeafIcon size={22} />
                 </h2>
                 <p className="text-sm font-semibold text-teal-700 mt-1">
                   Take all the time you need. There is no rush!
@@ -1107,7 +1159,7 @@ export default function GameLaunch() {
               </div>
               <div className="p-4 bg-teal-50 rounded-2xl border border-teal-100 flex flex-col items-center">
                 <div className="w-12 h-12 rounded-full bg-teal-300/60 animate-ping mb-2" style={{ animationDuration: '3s' }} />
-                <span className="text-xs font-bold text-teal-800">Breathe in slowly... and breathe out gently 🌸</span>
+                <span className="text-xs font-bold text-teal-800">Breathe in slowly... and breathe out gently</span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
                 Drink some water, stretch your fingers, or just look away from the screen for a moment.
@@ -1118,9 +1170,10 @@ export default function GameLaunch() {
                     playTapSound()
                     setIsPaused(false)
                   }}
-                  className="btn-3d btn-3d-teal flex-1 py-3 text-sm text-white font-extrabold cursor-pointer"
+                  className="btn-3d btn-3d-teal flex-1 py-3 text-sm text-white font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
-                  ▶ Ready to Play!
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Ready to Play!</span>
                 </button>
                 <button
                   onClick={() => {
@@ -1128,9 +1181,10 @@ export default function GameLaunch() {
                     setIsPaused(false)
                     handleFinish()
                   }}
-                  className="btn-3d btn-3d-amber flex-1 py-3 text-amber-950 font-bold text-xs cursor-pointer"
+                  className="btn-3d btn-3d-amber flex-1 py-3 text-amber-950 font-bold text-xs cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
-                  ⭐ Save & Finish
+                  <XpStarEmblem size={15} />
+                  <span>Save &amp; Finish</span>
                 </button>
               </div>
             </div>
@@ -1145,31 +1199,35 @@ export default function GameLaunch() {
     return (
       <div className="min-h-screen bg-playground flex items-center justify-center p-6">
         <div className="duo-card p-10 text-center max-w-lg animate-fadeInUp">
-          <div className="w-24 h-24 rounded-3xl flex items-center justify-center text-5xl mx-auto mb-6 animate-pulse-ring" style={{ background: `linear-gradient(135deg, ${levelInfo.color}30, ${levelInfo.color}15)` }}>
-            {game.icon}
+          <div className="mx-auto mb-6 flex justify-center">
+            <QuestGlyph gameId={game.id} size="xl" />
           </div>
           <h2 className="font-[var(--font-fun)] font-bold text-2xl mb-3">{game.name}</h2>
           {launchError ? (
             <div className="inline-flex items-center gap-2 bg-amber-100 text-amber-800 px-5 py-3 rounded-2xl text-sm font-bold mb-6">
-              ⚠️ Note: {launchError}
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Note: {launchError}</span>
             </div>
           ) : (
             <div className="inline-flex items-center gap-2 bg-blue-100 text-blue-700 px-5 py-3 rounded-2xl text-sm font-bold mb-6 animate-pulse-ring">
-              🖥️ Your game is open in another desktop window!
+              <Monitor className="w-4 h-4 shrink-0" />
+              <span>Your game is open in another desktop window!</span>
             </div>
           )}
           <p className="text-[var(--color-text-light)] text-sm mb-8">
-            Play the game in the other window. When you're done, press <strong>Q</strong> in the game window or click the button below.
+            Play the game in the other window. When you&apos;re done, press <strong>Q</strong> in the game window or click the button below.
           </p>
           <div className="flex flex-col gap-3">
-            <button onClick={() => { playTapSound(); handleFinish() }} className="btn-3d btn-3d-green py-3.5 text-base text-white cursor-pointer">
-              ✅ I'm Done!
+            <button onClick={() => { playTapSound(); handleFinish() }} className="btn-3d btn-3d-green py-3.5 text-base text-white cursor-pointer inline-flex items-center justify-center gap-2">
+              <CheckCircle2 className="w-5 h-5" />
+              <span>I&apos;m Done!</span>
             </button>
             <button
               onClick={() => { playTapSound(); setPlayMode('stream') }}
-              className="btn-3d btn-3d-blue py-3 text-sm text-white cursor-pointer"
+              className="btn-3d btn-3d-blue py-3 text-sm text-white cursor-pointer inline-flex items-center justify-center gap-2"
             >
-              📺 Switch to In-Browser Screen
+              <Monitor className="w-4 h-4" />
+              <span>Switch to In-Browser Screen</span>
             </button>
             <Link to="/kid/games" onClick={() => playTapSound()} className="text-[var(--color-text-light)] text-sm font-bold hover:text-[var(--color-text)] transition-colors no-underline">
               ← Back to Games
@@ -1180,26 +1238,10 @@ export default function GameLaunch() {
     )
   }
 
-  // ─── Done: Premium Kid-Friendly Evaluation Game Card ─────────
+  // ─── Done: Bright Daylight Evaluation Card ─────────
   if (gameState === 'done') {
-    const isLevel1 = game.level === 1
-    const isLevel2 = game.level === 2
-    const isLevel3 = game.level === 3
-    const isLevel4 = game.level === 4
-    const isLevel5 = game.level === 5
     return (
-      <div className={`min-h-screen ${isLevel5
-          ? 'bg-gradient-to-b from-[#041221] via-[#082238] to-[#04111D]'
-          : isLevel4
-            ? 'bg-gradient-to-b from-[#031F16] via-[#063425] to-[#02150E]'
-            : isLevel3
-              ? 'bg-gradient-to-b from-[#1C1204] via-[#2A1805] to-[#120B02]'
-              : isLevel2
-                ? 'bg-gradient-to-b from-[#080518] via-[#100B29] to-[#0A071E]'
-                : isLevel1
-                  ? 'bg-gradient-to-b from-[#061830] via-[#0B2A4A] to-[#07182E]'
-                  : 'bg-playground'
-        } flex items-center justify-center p-4 sm:p-6 transition-colors duration-700`}>
+      <div className="min-h-screen bg-[#F7FAFF] hero-mesh-bg flex items-center justify-center p-4 sm:p-6 transition-colors duration-700">
         <EvaluationGameCard
           game={game}
           levelInfo={levelInfo}
@@ -1292,8 +1334,9 @@ export default function GameLaunch() {
                   <span className={`px-3 py-1 rounded-full text-xs font-bold border backdrop-blur-md ${cardTheme.pillText}`}>
                     Level {game.level} • {levelInfo.name}
                   </span>
-                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-300/95 text-amber-950 border border-white/70 shadow-xs">
-                    {cardTheme.skillIcon} {cardTheme.skillBadge}
+                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-300/95 text-amber-950 border border-white/70 shadow-xs inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-800" />
+                    <span>{cardTheme.skillBadge}</span>
                   </span>
                 </div>
               </div>
@@ -1305,10 +1348,8 @@ export default function GameLaunch() {
                       <Nutmeg3D sizePx={104} action="cheer" />
                     </Suspense>
                   </div>
-                  <div
-                    className={`w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center text-6xl bg-gradient-to-br ${cardTheme.iconBg} shadow-lg border-4 border-white/90 animate-float`}
-                  >
-                    {game.icon}
+                  <div className="animate-float shadow-xl rounded-3xl border-4 border-white/95">
+                    <QuestGlyph gameId={game.id} size="xl" />
                   </div>
                 </div>
                 <h1 className="text-3xl sm:text-4xl font-bold mb-2 font-[var(--font-display)] text-slate-900 tracking-tight">
@@ -1334,11 +1375,8 @@ export default function GameLaunch() {
           <div className="glass-surface-elevated p-8 sm:p-10 text-center mb-6 animate-fadeInUp relative overflow-hidden">
             <div className="flex items-center justify-center gap-4 mb-5">
               <NutmegMascot mood="excited" size="md" />
-              <div
-                className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center text-6xl bg-white shadow-lg border-4 animate-float"
-                style={{ borderColor: levelInfo.color }}
-              >
-                {game.icon}
+              <div className="animate-float">
+                <QuestGlyph gameId={game.id} size="xl" />
               </div>
             </div>
             <div className="flex items-center justify-center gap-2 mb-3">
@@ -1438,15 +1476,15 @@ export default function GameLaunch() {
                           id: 'play-now',
                           selector: '[data-guide="play-now"]',
                           label: `Start ${game.name}`,
-                          message: `Ready to play? Click the green "Play in this Window" button right above!`,
-                          icon: game.icon,
+                          message: `Ready to play? Click the green "Play Now" button right above!`,
+                          icon: <QuestGlyph gameId={game.id} size="sm" framed={false} className="!w-4 !h-4" />,
                         },
                         {
                           id: 'what-needed',
                           selector: '[data-guide="what-needed"]',
                           label: 'Checklist',
                           message: `Check what tools help with this activity—or tap with your mouse or touchscreen anytime!`,
-                          icon: '📋',
+                          icon: <ClipboardList className="w-3.5 h-3.5 text-sky-600" />,
                         },
                       ]}
                     />

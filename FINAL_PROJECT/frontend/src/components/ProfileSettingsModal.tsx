@@ -201,7 +201,7 @@ export default function ProfileSettingsModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-sky-900/25 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
           onClick={onClose}
         >
           <motion.div
@@ -292,11 +292,11 @@ export default function ProfileSettingsModal({
                           playTapSound()
                           setForm((p) => ({ ...p, avatar: preset.id }))
                         }}
-                        className={`h-10 rounded-xl bg-gradient-to-br ${preset.bg} flex items-center justify-center text-lg cursor-pointer transition-all ${
+                        className={`rounded-xl p-0.5 flex items-center justify-center cursor-pointer transition-all bg-transparent ${
                           active ? 'ring-3 ring-[#1CB0F6] scale-105 shadow-md' : 'opacity-80 hover:opacity-100'
                         }`}
                       >
-                        {preset.emoji}
+                        <UserAvatar avatar={preset.id} name={preset.label} size="sm" />
                       </button>
                     )
                   })}

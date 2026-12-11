@@ -205,8 +205,8 @@ export default function TeacherBandWeightsEditor({
 
   return (
     <div className="space-y-6">
-      {/* 3D Hero Header */}
-      <div className="p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-xl border border-amber-400/25 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+      {/* 3D Hero Header (80% White / #30BBFA Azure Blue) */}
+      <div className="p-6 rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white shadow-[0_20px_44px_-14px_rgba(48,187,250,0.42)] border-2 border-white/80 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         <div className="flex items-center gap-4">
           <div className="shrink-0 -my-1">
             <Suspense fallback={<div className="w-[82px] h-[82px]" />}>
@@ -215,34 +215,34 @@ export default function TeacherBandWeightsEditor({
           </div>
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-400/20 text-amber-200 border border-amber-400/35">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-white text-[#0284C7] border border-white">
                 <Scale className="w-3 h-3" /> Teacher-Only Calibration
               </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-white/10 text-sky-200 border border-white/15">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-white/20 text-white border border-white/30">
                 Multi-Source Audit Equation
               </span>
             </div>
             <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
               Band Score Weights &amp; Formula Studio
             </h2>
-            <p className="text-xs text-indigo-200/90 max-w-2xl">
+            <p className="text-xs text-sky-50/95 max-w-2xl">
               Control exact weights across Game Marks, 6-Domain Profile, Teacher Notes, Parent Home Uploads &amp; Practice Time — per student or schoolwide. Reports automatically show parents and stakeholders how the final Band is calculated (read-only).
             </p>
           </div>
         </div>
 
         {/* Live Resulting Band Preview Box */}
-        <div className="p-4 rounded-2xl bg-slate-950/80 border border-amber-400/40 shrink-0 flex items-center gap-4">
+        <div className="p-4 rounded-2xl bg-white/95 border border-white shadow-md shrink-0 flex items-center gap-4">
           <UserAvatar avatar={stuAvatar} name={stuName} size="sm" />
           <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">
               Live Preview • {stuName.split(' ')[0]}
             </div>
-            <div className="font-[var(--font-display)] font-bold text-3xl text-white tabular-nums leading-tight">
+            <div className="font-[var(--font-display)] font-bold text-3xl text-slate-900 tabular-nums leading-tight">
               {liveSynthesis.bandEvaluation.aiSuggestedBand.toFixed(1)}
-              <span className="text-sm font-mono text-amber-300"> / 10.0</span>
+              <span className="text-sm font-mono text-[#0284C7]"> / 10.0</span>
             </div>
-            <div className="text-[10px] font-mono text-emerald-300">
+            <div className="text-[10px] font-mono text-emerald-700 font-bold">
               Base Sum: {liveSynthesis.bandEvaluation.weightedBaseBand.toFixed(2)} pts
             </div>
           </div>
@@ -335,7 +335,7 @@ export default function TeacherBandWeightsEditor({
                   type="button"
                   onClick={() => setPreviewStuId(stu.id)}
                   className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
-                    previewStuId === stu.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    previewStuId === stu.id ? 'bg-[#0284C7] text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-sky-50'
                   }`}
                 >
                   {sName}
@@ -445,29 +445,29 @@ export default function TeacherBandWeightsEditor({
         })}
 
         {/* Bottom Formula Total & Action Card */}
-        <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 border border-amber-400/35 flex flex-col justify-between gap-4 shadow-lg">
+        <div className="rounded-3xl bg-gradient-to-br from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white p-5 border-2 border-white/75 flex flex-col justify-between gap-4 shadow-lg">
           <div className="space-y-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-sky-100">
               Complete Formula Sum
             </span>
             <div className="flex items-baseline justify-between">
-              <span className="text-xs text-slate-300">Raw Weight Sum:</span>
+              <span className="text-xs text-sky-50">Raw Weight Sum:</span>
               <span
                 className={`font-mono font-bold text-base ${
-                  rawSum === 100 ? 'text-emerald-300' : 'text-amber-300'
+                  rawSum === 100 ? 'text-white' : 'text-amber-200'
                 }`}
               >
                 {rawSum}% {rawSum !== 100 && '(Auto-normalized)'}
               </span>
             </div>
-            <p className="text-[11px] font-mono text-sky-200 bg-white/8 p-2.5 rounded-xl border border-white/10 leading-relaxed">
+            <p className="text-[11px] font-mono text-white bg-white/15 p-2.5 rounded-xl border border-white/25 leading-relaxed">
               {liveSynthesis.bandEvaluation.weightBreakdown
                 .map((w) => `${w.sectionScoreOutOf10.toFixed(1)}×${w.normalizedWeightPct.toFixed(0)}%`)
                 .join(' + ')}
               {liveSynthesis.bandEvaluation.rigorAdjustment !== 0
                 ? ` ${liveSynthesis.bandEvaluation.rigorAdjustment.toFixed(2)} adj`
                 : ''}{' '}
-              = <strong className="text-amber-300">{liveSynthesis.bandEvaluation.aiSuggestedBand.toFixed(1)} / 10</strong>
+              = <strong className="text-amber-200">{liveSynthesis.bandEvaluation.aiSuggestedBand.toFixed(1)} / 10</strong>
             </p>
           </div>
 

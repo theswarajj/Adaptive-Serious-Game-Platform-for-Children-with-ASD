@@ -6,9 +6,12 @@ import {
   Users,
   Gamepad2,
   ClipboardList,
+  GraduationCap,
   HeartHandshake,
   MessageSquare,
   Bell,
+  Building2,
+  X,
   KeyRound,
   RefreshCw,
   LogOut,
@@ -40,6 +43,7 @@ import { getAccountProfileKey, useAuthStore } from '../store/authStore'
 import { useSensoryStore } from '../store/sensoryStore'
 import { SkeletonStatsGrid, SkeletonCurriculum } from '../components/SkeletonLoader'
 import SlideDrawer from '../components/SlideDrawer'
+import QuestGlyph from '../components/QuestGlyph'
 import UserAvatar from '../components/UserAvatar'
 import ProfileSettingsModal from '../components/ProfileSettingsModal'
 import AIStudentBriefCard from '../components/AIStudentBriefCard'
@@ -186,91 +190,91 @@ const DEFAULT_PARENTS = [
 export const GAME_ENHANCED_META: Record<string, { domain: string; domainIcon: string; shortDesc: string; skillTarget: string }> = {
   'bubble-hunt': {
     domain: 'Motor Skills & Coordination',
-    domainIcon: '🎯',
+    domainIcon: 'Motor',
     shortDesc: 'Pop bubbles using hand-pinch gestures to build fine motor control and focus.',
     skillTarget: 'Finger pinch precision & hand-eye tracking',
   },
   'follow-the-star': {
     domain: 'Attention & Focus',
-    domainIcon: '🧠',
+    domainIcon: 'Focus',
     shortDesc: 'Track moving star targets smoothly to sustain visual focus.',
     skillTarget: 'Smooth visual pursuit & head tracking',
   },
   'pattern-trail': {
     domain: 'Motor Skills & Coordination',
-    domainIcon: '✏️',
+    domainIcon: 'Trace',
     shortDesc: 'Trace letters, numbers, and shapes with your fingertip.',
     skillTarget: 'Path planning & motor dexterity',
   },
   'emotion-mirror': {
     domain: 'Emotion Recognition',
-    domainIcon: '🎭',
+    domainIcon: 'Emotion',
     shortDesc: 'Recognize and mimic facial expressions with real-time guidance.',
     skillTarget: 'Affect recognition & facial imitation',
   },
   'body-says-it': {
     domain: 'Emotion & Social Awareness',
-    domainIcon: '🧍',
+    domainIcon: 'Posture',
     shortDesc: 'Identify feelings and intent from character posture and gestures.',
     skillTarget: 'Non-verbal body language cues',
   },
   'object-quest': {
     domain: 'Attention & Visual Naming',
-    domainIcon: '🔍',
+    domainIcon: 'Scan',
     shortDesc: 'Show everyday objects to the camera for smart matching and naming.',
     skillTarget: 'Object recognition & categorization',
   },
   'talk-and-build': {
     domain: 'Communication & Speech',
-    domainIcon: '🗣️',
+    domainIcon: 'Speech',
     shortDesc: 'Answer scene questions using voice or gentle touch cards.',
     skillTarget: 'Sentence building & auditory comprehension',
   },
   'describe-the-scene': {
     domain: 'Expressive Communication',
-    domainIcon: '🎬',
+    domainIcon: 'Story',
     shortDesc: 'Watch short story clips and describe what is happening.',
     skillTarget: 'Narrative expression & vocabulary',
   },
   'object-quest-see-say': {
     domain: 'Speech & Rapid Naming',
-    domainIcon: '🗣️',
+    domainIcon: 'Naming',
     shortDesc: 'View clear objects on screen and speak their names aloud.',
     skillTarget: 'Rapid naming & vocal clarity',
   },
   'look-point-share': {
     domain: 'Social Interaction',
-    domainIcon: '🤝',
+    domainIcon: 'Joint Focus',
     shortDesc: 'Follow cues and point to animals to practice joint attention.',
     skillTarget: 'Joint attention & referential pointing',
   },
   'my-turn-your-turn': {
     domain: 'Reciprocal Interaction',
-    domainIcon: '🔄',
+    domainIcon: 'Turn-Taking',
     shortDesc: 'Wait calmly on red signals and raise your hand on green signals.',
     skillTarget: 'Turn-taking & impulse regulation',
   },
   'copy-my-move': {
     domain: 'Motor & Social Imitation',
-    domainIcon: '🤹',
+    domainIcon: 'Imitation',
     shortDesc: 'Mirror full-body postures and gestures shown by the guide.',
     skillTarget: 'Motor mimicry & spatial awareness',
   },
   'school-day-simulator': {
     domain: 'Daily Living & School Routines',
-    domainIcon: '🏫',
+    domainIcon: 'Campus',
     shortDesc: 'Navigate a 3D school campus, ask for help, and transition smoothly.',
     skillTarget: 'Classroom routines & peer greetings',
   },
   'community-travel-simulator': {
     domain: 'Daily Living & Community Navigation',
-    domainIcon: '🚌',
+    domainIcon: 'Transit',
     shortDesc: 'Wait at the bus stop, choose routes, and pay fare politely in 3D.',
     skillTarget: 'Transit navigation & community safety',
   },
   'shopping-adventure': {
     domain: 'Daily Living & Functional Skills',
-    domainIcon: '🛒',
+    domainIcon: 'Shopping',
     shortDesc: 'Collect grocery items from a list and complete checkout in 3D.',
     skillTarget: 'Task sequencing & checkout dialogue',
   },
@@ -1037,7 +1041,7 @@ export default function TeacherDashboard() {
         side="left"
         title="Educator Console"
         subtitle="Classroom workspace"
-        icon="👩‍🏫"
+        icon={<GraduationCap className="w-5 h-5 text-emerald-600" />}
         widthClass="max-w-xs"
       >
         <div className="space-y-4">
@@ -1323,22 +1327,22 @@ export default function TeacherDashboard() {
               {activeTab === 'overview' && (
                 <div className="space-y-6">
                   {/* Spatial 3D Educator Command Center Hero */}
-                  <div className="p-6 sm:p-7 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-sky-950 text-white shadow-xl border border-indigo-400/25 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                  <div className="p-6 sm:p-7 rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white shadow-xl shadow-sky-200/60 border border-sky-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                     <div className="flex items-center gap-4 sm:gap-5">
                       <UserAvatar avatar={teacherAvatar} name={teacherDisplayName} size="lg" />
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/20 text-white border border-white/35">
                             Lead Special Educator
                           </span>
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white/10 text-sky-200 border border-white/15">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white/20 text-white border border-white/35">
                             {students.length} Learners Active
                           </span>
                         </div>
-                        <h1 className="font-[var(--font-display)] font-bold text-2xl sm:text-3xl tracking-tight">
+                        <h1 className="font-[var(--font-display)] font-bold text-2xl sm:text-3xl tracking-tight text-white">
                           Welcome back, {teacherDisplayName.split('(')[0].trim()}
                         </h1>
-                        <p className="text-xs sm:text-sm text-indigo-200/90 font-medium">
+                        <p className="text-xs sm:text-sm text-sky-50/95 font-medium">
                           {teacherSchoolName} • {teacherRoomName}
                         </p>
                         <div className="flex flex-wrap items-center gap-2 pt-2">
@@ -1586,8 +1590,8 @@ export default function TeacherDashboard() {
                                     <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-500/12 text-indigo-700">
                                       {rec.student_name}
                                     </span>
-                                    <span className="font-[var(--font-display)] font-bold text-base text-slate-900 flex items-center gap-1.5">
-                                      <span>{gameObj?.icon || '🎮'}</span>
+                                    <span className="font-[var(--font-display)] font-bold text-base text-slate-900 flex items-center gap-2">
+                                      <QuestGlyph gameId={rec.recommended_game_id} size="sm" />
                                       <span>{gameObj?.name || rec.recommended_game_id}</span>
                                     </span>
                                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-600">
@@ -1760,7 +1764,7 @@ export default function TeacherDashboard() {
                     {curriculumSuccessMsg && (
                       <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center justify-between">
                         <span>{curriculumSuccessMsg}</span>
-                        <button type="button" onClick={() => setCurriculumSuccessMsg(null)} className="cursor-pointer font-bold">✕</button>
+                        <button type="button" onClick={() => setCurriculumSuccessMsg(null)} className="cursor-pointer font-bold p-1"><X className="w-3.5 h-3.5" /></button>
                       </div>
                     )}
                   </div>
@@ -1782,10 +1786,10 @@ export default function TeacherDashboard() {
                                 className="p-4 rounded-2xl bg-white/85 border border-slate-200/80 flex flex-col md:flex-row md:items-center justify-between gap-3"
                               >
                                 <div className="flex items-center gap-3">
-                                  <span className="w-8 h-8 rounded-xl bg-slate-900 text-white font-mono font-bold text-xs flex items-center justify-center">
+                                  <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0284C7] to-[#30BBFA] text-white font-mono font-bold text-xs flex items-center justify-center shadow-xs">
                                     #{asg.sequence_order || index + 1}
                                   </span>
-                                  <span className="text-2xl">{game?.icon || '🎮'}</span>
+                                  <QuestGlyph gameId={asg.game_id} size="sm" />
                                   <div>
                                     <div className="font-[var(--font-display)] font-bold text-sm text-slate-900">
                                       {game?.name || asg.game_id}
@@ -1928,7 +1932,7 @@ export default function TeacherDashboard() {
                                         </div>
 
                                         <div className="flex items-center gap-3">
-                                          <span className="text-2xl">{game.icon}</span>
+                                          <QuestGlyph gameId={game.id} size="sm" />
                                           <h4 className="font-[var(--font-display)] font-bold text-base text-slate-900">
                                             {game.name}
                                           </h4>
@@ -2049,7 +2053,7 @@ export default function TeacherDashboard() {
                     return (
                       <div className="space-y-6">
                         {/* 3D Championship Cohort Header */}
-                        <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-xl border border-amber-400/25 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white shadow-xl shadow-sky-200/60 border border-sky-200/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
                           <div className="flex items-center gap-4">
                             <div className="shrink-0 -my-1">
                               <Suspense fallback={<div className="w-[82px] h-[82px]" />}>
@@ -2057,13 +2061,13 @@ export default function TeacherDashboard() {
                               </Suspense>
                             </div>
                             <div className="space-y-1">
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-400/20 text-amber-200 border border-amber-400/35">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-white/20 text-white border border-white/35">
                                 <Trophy className="w-3 h-3" /> Classroom Tier Standing
                               </span>
-                              <h3 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                              <h3 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl text-white">
                                 Cohort Progress Leaderboard
                               </h3>
-                              <p className="text-xs text-indigo-200/90">
+                              <p className="text-xs text-sky-50/95">
                                 Click any tier pill below to filter students, or inspect 360° telemetry and PDF reports in one tap.
                               </p>
                             </div>
@@ -2085,8 +2089,8 @@ export default function TeacherDashboard() {
                                 }}
                                 className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-all ${
                                   cohortTierFilter === pill.id
-                                    ? 'bg-amber-400 text-slate-950 shadow-sm'
-                                    : 'bg-white/10 text-indigo-100 hover:bg-white/20'
+                                    ? 'bg-white text-[#0284C7] shadow-sm'
+                                    : 'bg-white/15 text-white hover:bg-white/25'
                                 }`}
                               >
                                 {pill.label}
@@ -2103,9 +2107,9 @@ export default function TeacherDashboard() {
                               const sAvatar = sCustom?.avatar || stu.avatar
                               const sName = sCustom?.displayName || stu.full_name
                               const medalColors = [
-                                { border: 'border-amber-300', ring: '#F59E0B', badge: 'bg-amber-100 text-amber-800', label: '🥇 Rank #1' },
-                                { border: 'border-sky-200', ring: '#1CB0F6', badge: 'bg-sky-100 text-sky-800', label: '🥈 Rank #2' },
-                                { border: 'border-emerald-200', ring: '#58CC02', badge: 'bg-emerald-100 text-emerald-800', label: '🥉 Rank #3' },
+                                { border: 'border-amber-300', ring: '#F59E0B', badge: 'bg-amber-100 text-amber-800', label: 'Rank #1 • Leader' },
+                                { border: 'border-sky-200', ring: '#1CB0F6', badge: 'bg-sky-100 text-sky-800', label: 'Rank #2' },
+                                { border: 'border-emerald-200', ring: '#58CC02', badge: 'bg-emerald-100 text-emerald-800', label: 'Rank #3' },
                               ][idx] || { border: 'border-slate-200', ring: '#6366F1', badge: 'bg-slate-100 text-slate-700', label: `#${stu.class_rank}` }
 
                               return (
@@ -2288,12 +2292,12 @@ export default function TeacherDashboard() {
                             {rlActionToast && (
                               <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-bold flex items-center justify-between">
                                 <span>{rlActionToast}</span>
-                                <button type="button" onClick={() => setRlActionToast(null)} className="cursor-pointer font-bold">✕</button>
+                                <button type="button" onClick={() => setRlActionToast(null)} className="cursor-pointer font-bold p-1"><X className="w-3.5 h-3.5" /></button>
                               </div>
                             )}
 
                             {/* Student 360 Header Card */}
-                            <div className="p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-xl flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                            <div className="p-6 rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white shadow-xl shadow-sky-200/60 border border-sky-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                               <div className="flex items-center gap-4">
                                 <UserAvatar
                                   avatar={
@@ -2305,14 +2309,14 @@ export default function TeacherDashboard() {
                                 />
                                 <div>
                                   <div className="flex items-center gap-2.5 flex-wrap">
-                                    <h3 className="font-[var(--font-display)] font-bold text-2xl">
+                                    <h3 className="font-[var(--font-display)] font-bold text-2xl text-white">
                                       {selectedStudentDetail.full_name}
                                     </h3>
-                                    <span className="px-2.5 py-0.5 rounded-full text-xs font-mono bg-white/15 text-indigo-100">
+                                    <span className="px-2.5 py-0.5 rounded-full text-xs font-mono bg-white/20 text-white border border-white/30">
                                       {selectedStudentDetail.id}
                                     </span>
                                   </div>
-                                  <p className="text-xs text-indigo-200 mt-1">
+                                  <p className="text-xs text-sky-50/95 mt-1">
                                     {profiles[getAccountProfileKey('kid', undefined, selectedStudentDetail.id)]?.schoolName ||
                                       selectedStudentDetail.school_name ||
                                       teacherSchoolName}{' '}
@@ -2323,7 +2327,7 @@ export default function TeacherDashboard() {
                                         teacherDisplayName}
                                     </span>{' '}
                                     • Readiness{' '}
-                                    <strong className="text-emerald-300 tabular-nums">
+                                    <strong className="text-white bg-white/20 px-2 py-0.5 rounded-md tabular-nums">
                                       {Math.round((selectedStudentDetail.confidence_score || bp.confidence_score || 0.85) * 100)}%
                                     </strong>
                                   </p>
@@ -2516,7 +2520,7 @@ export default function TeacherDashboard() {
               {activeTab === 'observations' && (
                 <div className="space-y-5">
                   {/* 3D Observation Studio Hero + 1-Click Learner Chips */}
-                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white shadow-xl border border-sky-400/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white shadow-xl shadow-sky-200/60 border border-sky-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="flex items-center gap-4">
                       <div className="shrink-0 -my-1">
                         <Suspense fallback={<div className="w-[74px] h-[74px]" />}>
@@ -2524,13 +2528,13 @@ export default function TeacherDashboard() {
                         </Suspense>
                       </div>
                       <div className="space-y-1">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-sky-400/20 text-sky-200 border border-sky-400/35">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-white/20 text-white border border-white/35">
                           <ClipboardList className="w-3 h-3" /> Adaptive Clinical Sensing
                         </span>
-                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl text-white">
                           Classroom Observation Log
                         </h2>
-                        <p className="text-xs text-sky-200/90">
+                        <p className="text-xs text-sky-50/95">
                           Tap a learner chip, rate 4 core domains, or apply a 1-click behavioral template.
                         </p>
                       </div>
@@ -2695,7 +2699,7 @@ export default function TeacherDashboard() {
               {activeTab === 'parents' && (
                 <div className="space-y-6">
                   {/* 3D Linked Families Hero Banner */}
-                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-xl border border-indigo-400/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white shadow-xl shadow-sky-200/60 border border-sky-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="flex items-center gap-4">
                       <div className="shrink-0 -my-1">
                         <Suspense fallback={<div className="w-[74px] h-[74px]" />}>
@@ -2703,13 +2707,13 @@ export default function TeacherDashboard() {
                         </Suspense>
                       </div>
                       <div className="space-y-1">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-400/20 text-emerald-200 border border-emerald-400/35">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-white/20 text-white border border-white/35">
                           <HeartHandshake className="w-3 h-3" /> {parents.length} Connected Families
                         </span>
-                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl text-white">
                           Linked Caregivers &amp; Home Bridge
                         </h2>
-                        <p className="text-xs text-indigo-200/90">
+                        <p className="text-xs text-sky-50/95">
                           Edit guardian portals, inspect linked student 360° records, or message home directly.
                         </p>
                       </div>
@@ -2839,7 +2843,7 @@ export default function TeacherDashboard() {
                     </div>
 
                     <div className="md:col-span-8 glass-surface-elevated overflow-hidden flex flex-col">
-                      <div className="p-4 sm:p-5 border-b border-slate-200/70 bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white flex items-center justify-between gap-3">
+                      <div className="p-4 sm:p-5 border-b border-sky-200/70 bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <UserAvatar avatar={activeStuAvatar} name={activeStuName} size="sm" />
                           <div className="min-w-0">
@@ -2925,7 +2929,7 @@ export default function TeacherDashboard() {
               {activeTab === 'security' && (
                 <div className="space-y-6">
                   {/* 3D Security & Credential Vault Hero */}
-                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-violet-950 to-slate-900 text-white shadow-xl border border-emerald-400/25 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white shadow-xl shadow-sky-200/60 border border-sky-200/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div className="flex items-center gap-4">
                       <div className="shrink-0 -my-1">
                         <Suspense fallback={<div className="w-[84px] h-[84px]" />}>
@@ -2933,13 +2937,13 @@ export default function TeacherDashboard() {
                         </Suspense>
                       </div>
                       <div className="space-y-1">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-400/20 text-emerald-200 border border-emerald-400/35">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-white/20 text-white border border-white/35">
                           <ShieldCheck className="w-3 h-3" /> Access &amp; PIN Governance
                         </span>
-                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl">
+                        <h2 className="font-[var(--font-display)] font-bold text-xl sm:text-2xl text-white">
                           Passwords &amp; Student PIN Vault
                         </h2>
-                        <p className="text-xs text-violet-200/90">
+                        <p className="text-xs text-sky-50/95">
                           Copy learner or parent sign-in usernames in 1 click, reset student PINs, or update educator master access.
                         </p>
                       </div>
@@ -2965,7 +2969,7 @@ export default function TeacherDashboard() {
                       }`}
                     >
                       <span>{securityToast.message}</span>
-                      <button type="button" onClick={() => setSecurityToast(null)} className="cursor-pointer">✕</button>
+                      <button type="button" onClick={() => setSecurityToast(null)} className="cursor-pointer p-1"><X className="w-3.5 h-3.5" /></button>
                     </div>
                   )}
 
@@ -3259,8 +3263,8 @@ export default function TeacherDashboard() {
                   <div className="h-1 bg-gradient-to-r from-indigo-500 via-[#1CB0F6] to-emerald-500 -mx-6 -mt-6 sm:-mx-8 sm:-mt-8 mb-6" />
                   <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
                     <div className="flex items-center gap-4 min-w-0">
-                      <div className="shrink-0 rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 p-1.5 border border-amber-400/40 shadow-md no-print">
-                        <Suspense fallback={<div className="w-[64px] h-[64px] rounded-xl bg-slate-800/70" />}>
+                      <div className="shrink-0 rounded-2xl bg-gradient-to-br from-[#0284C7] to-[#30BBFA] p-1.5 border border-sky-200 shadow-md shadow-sky-200/60 no-print">
+                        <Suspense fallback={<div className="w-[64px] h-[64px] rounded-xl bg-sky-100/80" />}>
                           <Teacher3DStage variant="crest" sizePx={64} />
                         </Suspense>
                       </div>
@@ -3379,7 +3383,7 @@ export default function TeacherDashboard() {
       </main>
 
       {/* DRAWERS & MODALS */}
-      <SlideDrawer open={showAddStudentModal} onClose={() => setShowAddStudentModal(false)} title="New Student" subtitle="Profile & IEP setup" icon="👦">
+      <SlideDrawer open={showAddStudentModal} onClose={() => setShowAddStudentModal(false)} title="New Student" subtitle="Profile & IEP setup" icon={<Users className="w-5 h-5 text-sky-600" />}>
         <form onSubmit={handleCreateStudent} className="space-y-3 text-xs">
           <input
             type="text"
@@ -3420,7 +3424,7 @@ export default function TeacherDashboard() {
         </form>
       </SlideDrawer>
 
-      <SlideDrawer open={showAddClassModal} onClose={() => setShowAddClassModal(false)} title="New Class" icon="🏫">
+      <SlideDrawer open={showAddClassModal} onClose={() => setShowAddClassModal(false)} title="New Class" icon={<Building2 className="w-5 h-5 text-indigo-600" />}>
         <form onSubmit={handleCreateClass} className="space-y-3 text-xs">
           <input
             type="text"
@@ -3443,7 +3447,7 @@ export default function TeacherDashboard() {
         </form>
       </SlideDrawer>
 
-      <SlideDrawer open={showAddParentModal} onClose={() => setShowAddParentModal(false)} title="Add Family Account" icon="👨‍👩‍👧">
+      <SlideDrawer open={showAddParentModal} onClose={() => setShowAddParentModal(false)} title="Add Family Account" icon={<HeartHandshake className="w-5 h-5 text-amber-600" />}>
         <form onSubmit={handleCreateParent} className="space-y-3 text-xs">
           <input
             type="text"
@@ -3486,7 +3490,7 @@ export default function TeacherDashboard() {
         </form>
       </SlideDrawer>
 
-      <SlideDrawer open={showEditStudentModal} onClose={() => setShowEditStudentModal(false)} title="Edit Student & IEP" subtitle={editStudentForm.id} icon="✏️" widthClass="max-w-xl">
+      <SlideDrawer open={showEditStudentModal} onClose={() => setShowEditStudentModal(false)} title="Edit Student & IEP" subtitle={editStudentForm.id} icon={<Pencil className="w-5 h-5 text-sky-600" />} widthClass="max-w-xl">
         <form onSubmit={handleSaveStudentEdit} className="space-y-3.5 text-xs">
           {editStudentSuccess && <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-800 font-bold">{editStudentSuccess}</div>}
           {editStudentError && <div className="p-2.5 rounded-xl bg-rose-50 text-rose-800 font-bold">{editStudentError}</div>}
@@ -3575,7 +3579,7 @@ export default function TeacherDashboard() {
         </form>
       </SlideDrawer>
 
-      <SlideDrawer open={showEditParentModal} onClose={() => setShowEditParentModal(false)} title="Edit Parent" subtitle={editParentForm.id} icon="👪">
+      <SlideDrawer open={showEditParentModal} onClose={() => setShowEditParentModal(false)} title="Edit Parent" subtitle={editParentForm.id} icon={<Users className="w-5 h-5 text-amber-600" />}>
         <form onSubmit={handleSaveParentEdit} className="space-y-3 text-xs">
           {editParentSuccess && <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-800 font-bold">{editParentSuccess}</div>}
           {editParentError && <div className="p-2.5 rounded-xl bg-rose-50 text-rose-800 font-bold">{editParentError}</div>}
@@ -3616,7 +3620,7 @@ export default function TeacherDashboard() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-sky-900/25 backdrop-blur-sm"
           >
             <motion.div
               initial={{ scale: 0.94, opacity: 0 }}
@@ -3640,9 +3644,9 @@ export default function TeacherDashboard() {
                   <button
                     type="button"
                     onClick={() => setShowIepModal(false)}
-                    className="w-9 h-9 rounded-full glass-pill text-slate-500 font-bold cursor-pointer"
+                    className="w-9 h-9 rounded-full glass-pill text-slate-500 font-bold cursor-pointer flex items-center justify-center"
                   >
-                    ✕
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
               </div>

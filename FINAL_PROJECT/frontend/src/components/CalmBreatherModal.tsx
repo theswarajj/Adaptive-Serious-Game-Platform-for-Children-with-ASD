@@ -137,7 +137,7 @@ export default function CalmBreatherModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.22 }}
-          className="fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-sky-900/25 backdrop-blur-md flex items-center justify-center p-4"
           onClick={onClose}
         >
           <motion.div

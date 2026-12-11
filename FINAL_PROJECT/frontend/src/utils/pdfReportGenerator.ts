@@ -150,7 +150,7 @@ function resolveAvatarVisual(avatar: string, studentName: string): { emoji: stri
     return { emoji: preset.emoji, c1: '#0EA5E9', c2: '#059669' }
   }
   const initial = (studentName || 'S').trim().charAt(0).toUpperCase()
-  return { emoji: initial, c1: '#0F172A', c2: '#0284C7' }
+  return { emoji: initial, c1: '#0284C7', c2: '#30BBFA' }
 }
 
 /**
@@ -269,12 +269,11 @@ function drawPageChrome(
   ctx.fillStyle = '#FFFFFF'
   ctx.fillRect(0, 0, PAGE_W, PAGE_H)
 
-  // Hairline Executive Masthead Accent
+  // Hairline Executive Masthead Accent (80/20 White + Azure Blue #30BBFA)
   const topGrad = ctx.createLinearGradient(0, 0, PAGE_W, 0)
-  topGrad.addColorStop(0, '#0B1324')
-  topGrad.addColorStop(0.42, '#0284C7')
-  topGrad.addColorStop(0.74, '#059669')
-  topGrad.addColorStop(1, '#C69214')
+  topGrad.addColorStop(0, '#0284C7')
+  topGrad.addColorStop(0.5, '#30BBFA')
+  topGrad.addColorStop(1, '#0EA5E9')
   ctx.fillStyle = topGrad
   ctx.fillRect(0, 0, PAGE_W, 8)
 
@@ -285,19 +284,19 @@ function drawPageChrome(
     // Refined understated certificate page top header strip preserving app + school + dossier metadata
     drawRoundedRect(ctx, MARGIN_X, 20, 34, 34, 9)
     const emblemGrad = ctx.createLinearGradient(MARGIN_X, 20, MARGIN_X + 34, 54)
-    emblemGrad.addColorStop(0, '#0B1324')
-    emblemGrad.addColorStop(1, '#0284C7')
+    emblemGrad.addColorStop(0, '#0284C7')
+    emblemGrad.addColorStop(1, '#30BBFA')
     ctx.fillStyle = emblemGrad
     ctx.fill()
 
-    ctx.fillStyle = '#FCD34D'
+    ctx.fillStyle = '#FFFFFF'
     ctx.font = `700 18px ${FONT_SERIF}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText('S', MARGIN_X + 17, 38)
 
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#0B1324'
+    ctx.fillStyle = '#0369A1'
     drawFittedText(
       ctx,
       `${report.appName}  —  ${report.schoolName}`,
@@ -324,27 +323,27 @@ function drawPageChrome(
   } else {
     // Institutional Masthead Header
     drawRoundedRect(ctx, MARGIN_X, 28, CONTENT_W, 78, 16)
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
+    ctx.fillStyle = 'rgba(248, 252, 255, 0.96)'
     ctx.fill()
-    ctx.strokeStyle = 'rgba(203, 213, 225, 0.85)'
+    ctx.strokeStyle = 'rgba(48, 187, 250, 0.35)'
     ctx.lineWidth = 1.2
     ctx.stroke()
 
     drawRoundedRect(ctx, MARGIN_X + 16, 42, 48, 48, 13)
     const emblemGrad = ctx.createLinearGradient(MARGIN_X + 16, 42, MARGIN_X + 64, 90)
-    emblemGrad.addColorStop(0, '#0B1324')
-    emblemGrad.addColorStop(1, '#0284C7')
+    emblemGrad.addColorStop(0, '#0284C7')
+    emblemGrad.addColorStop(1, '#30BBFA')
     ctx.fillStyle = emblemGrad
     ctx.fill()
 
-    ctx.fillStyle = '#FCD34D'
+    ctx.fillStyle = '#FFFFFF'
     ctx.font = `700 26px ${FONT_SERIF}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText('S', MARGIN_X + 40, 67)
 
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#0B1324'
+    ctx.fillStyle = '#0369A1'
     ctx.font = `700 25px ${FONT_DISPLAY}`
     ctx.fillText(report.appName, MARGIN_X + 78, 55)
 
@@ -475,17 +474,17 @@ function drawVerificationSeal(ctx: CanvasRenderingContext2D, cx: number, cy: num
   ctx.lineWidth = 1
   ctx.stroke()
 
-  // Center Dark Ribbon Strip
+  // Center Azure Ribbon Strip
   drawRoundedRect(ctx, -64, -14, 128, 28, 14)
-  ctx.fillStyle = '#0B1324'
+  ctx.fillStyle = '#0284C7'
   ctx.fill()
-  ctx.strokeStyle = secondary
+  ctx.strokeStyle = '#30BBFA'
   ctx.lineWidth = 1.4
   ctx.stroke()
 
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillStyle = '#FCD34D'
+  ctx.fillStyle = '#0369A1'
   ctx.font = `700 11px ${FONT_BODY}`
   ctx.fillText('VERIFIED BY', 0, -29)
 
@@ -525,7 +524,7 @@ function drawMicroVerifyMatrix(
     seed = (seed * 31 + code.charCodeAt(i)) % 99991
   }
 
-  ctx.fillStyle = '#0B1324'
+  ctx.fillStyle = '#0369A1'
   for (let r = 0; r < grid; r++) {
     for (let c = 0; c < grid; c++) {
       const isCorner =
@@ -699,7 +698,7 @@ function drawBandScaleGauge(
     ctx.arc(tX, barY + barH / 2, 8, 0, Math.PI * 2)
     ctx.fillStyle = '#F59E0B'
     ctx.fill()
-    ctx.strokeStyle = '#0B1324'
+    ctx.strokeStyle = '#0284C7'
     ctx.lineWidth = 2
     ctx.stroke()
 
@@ -781,20 +780,20 @@ function renderPageOne(
   ctx.font = `600 12px ${FONT_MONO}`
   ctx.fillText(`Exported: ${report.downloadedAt}`, infoX, y + 102)
 
-  // Right Dark Obsidian + Burnished Gold Band Medallion Plaque
+  // Right Signature Azure + #30BBFA Band Medallion Plaque
   const rx = MARGIN_X + leftBannerW + 18
   drawRoundedRect(ctx, rx, y, rightBandW, 136, 18)
   const pGrad = ctx.createLinearGradient(rx, y, rx + rightBandW, y + 136)
-  pGrad.addColorStop(0, '#0B1324')
-  pGrad.addColorStop(1, '#1E293B')
+  pGrad.addColorStop(0, '#0284C7')
+  pGrad.addColorStop(1, '#30BBFA')
   ctx.fillStyle = pGrad
   ctx.fill()
-  ctx.strokeStyle = band.teacherCertified ? '#C69214' : '#38BDF8'
+  ctx.strokeStyle = '#BAE6FD'
   ctx.lineWidth = 2.2
   ctx.stroke()
 
   ctx.textAlign = 'center'
-  ctx.fillStyle = band.teacherCertified ? '#FCD34D' : '#7DD3FC'
+  ctx.fillStyle = '#FFFFFF'
   ctx.font = `700 11px ${FONT_BODY}`
   ctx.fillText(
     band.teacherCertified ? '★ TEACHER CERTIFIED BAND' : 'AI STRICT RUBRIC BENCHMARK',
@@ -806,7 +805,7 @@ function renderPageOne(
   ctx.font = `700 44px ${FONT_DISPLAY}`
   ctx.fillText(`${band.effectiveBand.toFixed(1)} / 10`, rx + rightBandW / 2, y + 36)
 
-  ctx.fillStyle = '#E2E8F0'
+  ctx.fillStyle = '#F0F9FF'
   const tierLine = band.effectiveTierLabel.split('•')[1]?.trim() || band.effectiveTierLabel
   drawFittedText(
     ctx,
@@ -818,7 +817,7 @@ function renderPageOne(
     12,
     10
   )
-  ctx.fillStyle = '#94A3B8'
+  ctx.fillStyle = '#E0F2FE'
   ctx.font = `600 11px ${FONT_MONO}`
   ctx.fillText(`AI Tough Benchmark: ${band.aiSuggestedBand.toFixed(1)}/10`, rx + rightBandW / 2, y + 109)
 
@@ -1617,7 +1616,7 @@ function drawCertificateCorner(
   ctx.lineTo(x + dx * 42, y)
   ctx.stroke()
 
-  ctx.strokeStyle = '#0B1324'
+  ctx.strokeStyle = '#0284C7'
   ctx.lineWidth = 1.2
   ctx.beginPath()
   ctx.moveTo(x + dx * 8, y + dy * 28)
@@ -1652,23 +1651,23 @@ function renderPageFourCertificate(
   const fh = PAGE_H - 180
   const cx = PAGE_W / 2
 
-  // Archival Ivory Parchment Gradient Fill & Mitered Triple Engraved Borders
+  // Clean White & Azure Blue Diplomatic Frame (80% White / 20% Azure)
   const parchGrad = ctx.createRadialGradient(cx, fy + fh * 0.42, 80, cx, fy + fh * 0.5, fw * 0.85)
-  parchGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)')
-  parchGrad.addColorStop(0.65, 'rgba(253, 251, 245, 0.96)')
-  parchGrad.addColorStop(1, 'rgba(247, 242, 228, 0.96)')
+  parchGrad.addColorStop(0, 'rgba(255, 255, 255, 0.99)')
+  parchGrad.addColorStop(0.7, 'rgba(248, 252, 255, 0.98)')
+  parchGrad.addColorStop(1, 'rgba(235, 247, 255, 0.96)')
   ctx.fillStyle = parchGrad
   ctx.fillRect(fx, fy, fw, fh)
 
-  ctx.strokeStyle = '#0B1324'
+  ctx.strokeStyle = '#0284C7'
   ctx.lineWidth = 4.5
   ctx.strokeRect(fx, fy, fw, fh)
 
-  ctx.strokeStyle = '#B8860B'
+  ctx.strokeStyle = '#30BBFA'
   ctx.lineWidth = 2.2
   ctx.strokeRect(fx + 14, fy + 14, fw - 28, fh - 28)
 
-  ctx.strokeStyle = 'rgba(184, 134, 11, 0.45)'
+  ctx.strokeStyle = 'rgba(48, 187, 250, 0.45)'
   ctx.lineWidth = 1
   ctx.strokeRect(fx + 22, fy + 22, fw - 44, fh - 44)
 
@@ -1680,7 +1679,7 @@ function renderPageFourCertificate(
 
   // Institutional Crest & School Masthead
   ctx.save()
-  ctx.strokeStyle = 'rgba(184, 134, 11, 0.5)'
+  ctx.strokeStyle = 'rgba(48, 187, 250, 0.5)'
   ctx.lineWidth = 1.2
   ctx.beginPath()
   ctx.moveTo(cx - 230, fy + 62)
@@ -1691,12 +1690,12 @@ function renderPageFourCertificate(
 
   ctx.beginPath()
   ctx.arc(cx, fy + 62, 25, 0, Math.PI * 2)
-  ctx.fillStyle = '#0B1324'
+  ctx.fillStyle = '#0284C7'
   ctx.fill()
-  ctx.strokeStyle = '#C69214'
+  ctx.strokeStyle = '#30BBFA'
   ctx.lineWidth = 2.4
   ctx.stroke()
-  ctx.fillStyle = '#FCD34D'
+  ctx.fillStyle = '#FFFFFF'
   ctx.font = `700 22px ${FONT_SERIF}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
@@ -1863,7 +1862,7 @@ function renderPageFourCertificate(
   ctx.arc(0, 0, 148, 0, Math.PI * 2)
   ctx.fill()
 
-  // Subtle Scalloped Outer Brass Ring
+  // Subtle Scalloped Outer Azure Ring
   ctx.beginPath()
   for (let i = 0; i < 36; i++) {
     const a = (Math.PI * 2 * i) / 36
@@ -1872,50 +1871,53 @@ function renderPageFourCertificate(
     else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr)
   }
   ctx.closePath()
-  ctx.fillStyle = '#C69214'
+  ctx.fillStyle = '#30BBFA'
   ctx.fill()
 
   ctx.beginPath()
   ctx.arc(0, 0, 114, 0, Math.PI * 2)
-  ctx.fillStyle = '#0B1324'
+  const medGrad = ctx.createLinearGradient(-114, -114, 114, 114)
+  medGrad.addColorStop(0, '#0284C7')
+  medGrad.addColorStop(1, '#30BBFA')
+  ctx.fillStyle = medGrad
   ctx.fill()
 
   ctx.beginPath()
   ctx.arc(0, 0, 102, 0, Math.PI * 2)
-  ctx.strokeStyle = 'rgba(252, 211, 77, 0.6)'
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)'
   ctx.lineWidth = 1.5
   ctx.stroke()
 
-  // Radial Gold Degree Filigree Ticks + Inner Orbit
+  // Radial White Degree Filigree Ticks + Inner Orbit
   for (let t = 0; t < 36; t++) {
     const ta = (t * Math.PI * 2) / 36
     ctx.beginPath()
     ctx.moveTo(Math.cos(ta) * 103, Math.sin(ta) * 103)
     ctx.lineTo(Math.cos(ta) * 109, Math.sin(ta) * 109)
-    ctx.strokeStyle = t % 3 === 0 ? 'rgba(252, 211, 77, 0.55)' : 'rgba(252, 211, 77, 0.22)'
+    ctx.strokeStyle = t % 3 === 0 ? 'rgba(255, 255, 255, 0.65)' : 'rgba(255, 255, 255, 0.25)'
     ctx.lineWidth = t % 3 === 0 ? 1.5 : 1
     ctx.stroke()
   }
   ctx.beginPath()
   ctx.arc(0, 0, 95, 0, Math.PI * 2)
   ctx.setLineDash([3, 5])
-  ctx.strokeStyle = 'rgba(252, 211, 77, 0.35)'
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)'
   ctx.lineWidth = 1
   ctx.stroke()
   ctx.setLineDash([])
 
-  ctx.fillStyle = '#FCD34D'
+  ctx.fillStyle = '#E0F2FE'
   ctx.font = `700 11px ${FONT_BODY}`
   ctx.fillText(band.teacherCertified ? 'FINAL CERTIFIED BAND' : 'AI BENCHMARK BAND', 0, -50)
 
   ctx.fillStyle = '#FFFFFF'
   ctx.font = `700 54px ${FONT_DISPLAY}`
   ctx.fillText(`${band.effectiveBand.toFixed(1)}`, -18, -4)
-  ctx.fillStyle = '#CBD5E1'
+  ctx.fillStyle = '#E0F2FE'
   ctx.font = `700 22px ${FONT_DISPLAY}`
   ctx.fillText('/ 10', 46, 5)
 
-  ctx.fillStyle = '#34D399'
+  ctx.fillStyle = '#FFFFFF'
   drawFittedText(
     ctx,
     `AI STRICT: ${band.aiSuggestedBand.toFixed(1)}/10`,
@@ -1926,7 +1928,7 @@ function renderPageFourCertificate(
     11,
     9.5
   )
-  ctx.fillStyle = '#FCD34D'
+  ctx.fillStyle = '#BAE6FD'
   ctx.font = `700 10px ${FONT_BODY}`
   ctx.fillText('★  ★  ★', 0, 74)
   ctx.restore()
@@ -1934,15 +1936,15 @@ function renderPageFourCertificate(
   // Tier Classification Crest Ribbon
   const ribW = 500
   const ribY = medY + 148
-  drawRoundedRect(ctx, cx - ribW / 2, ribY, ribW, 44, 6)
-  ctx.fillStyle = '#0B1324'
+  drawRoundedRect(ctx, cx - ribW / 2, ribY, ribW, 44, 10)
+  ctx.fillStyle = '#0284C7'
   ctx.fill()
-  ctx.strokeStyle = '#C69214'
-  ctx.lineWidth = 1.6
+  ctx.strokeStyle = '#30BBFA'
+  ctx.lineWidth = 1.8
   ctx.stroke()
 
   ctx.textBaseline = 'middle'
-  ctx.fillStyle = '#FCD34D'
+  ctx.fillStyle = '#FFFFFF'
   drawFittedText(
     ctx,
     band.effectiveTierLabel,

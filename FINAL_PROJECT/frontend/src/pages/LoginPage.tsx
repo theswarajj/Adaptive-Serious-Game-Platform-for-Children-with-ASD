@@ -23,6 +23,13 @@ import NutmegMascot from '../components/NutmegMascot'
 import UserAvatar from '../components/UserAvatar'
 import type { Squirrel3DAction } from '../components/Nutmeg3D'
 import {
+  AcornTreatIcon,
+  CelebrationBadgeIcon,
+  FlipMotionIcon,
+  SkillSparkMark,
+  XpStarEmblem,
+} from '../components/QuestGlyph'
+import {
   AmbientAuroraBg,
   FloatingPageDock,
   GlassButton3D,
@@ -225,8 +232,8 @@ export default function LoginPage() {
           <span>Home</span>
         </Link>
 
-        <Link to="/" className="flex items-center gap-2 no-underline">
-          <NutmegMascot size="sm" interactive={false} />
+        <Link to="/" className="flex items-center gap-2.5 no-underline">
+          <SkillSparkMark size={38} animated />
           <span className="font-[var(--font-display)] font-bold text-xl text-slate-900">
             Skill<span className="text-[#58CC02]">Spark</span>
           </span>
@@ -279,9 +286,9 @@ export default function LoginPage() {
             <div className="flex items-center justify-center gap-2">
               {(
                 [
-                  { id: 'cheer', label: 'Cheer', emoji: '🎉', sfx: playSquirrelChirp, dur: 1700 },
-                  { id: 'nibble', label: 'Acorn', emoji: '🌰', sfx: playSquirrelNibble, dur: 1800 },
-                  { id: 'flip', label: 'Flip', emoji: '✨', sfx: playSquirrelSpinYay, dur: 960 },
+                  { id: 'cheer', label: 'Cheer', icon: <CelebrationBadgeIcon size={15} />, sfx: playSquirrelChirp, dur: 1700 },
+                  { id: 'nibble', label: 'Acorn', icon: <AcornTreatIcon size={15} />, sfx: playSquirrelNibble, dur: 1800 },
+                  { id: 'flip', label: 'Flip', icon: <FlipMotionIcon size={15} />, sfx: playSquirrelSpinYay, dur: 960 },
                 ] as const
               ).map((trick) => (
                 <button
@@ -292,13 +299,13 @@ export default function LoginPage() {
                     trick.sfx()
                     window.setTimeout(() => setHero3dAction('idle'), trick.dur)
                   }}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1 border ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
                     hero3dAction === trick.id
                       ? 'bg-[#58CC02]/15 border-[#58CC02]/50 text-emerald-800 scale-105'
                       : 'glass-pill text-slate-600 hover:bg-white'
                   }`}
                 >
-                  <span>{trick.emoji}</span>
+                  {trick.icon}
                   <span>{trick.label}</span>
                 </button>
               ))}
@@ -317,7 +324,21 @@ export default function LoginPage() {
         </div>
 
         {/* Right Portal Selector & Credentials Glass Card */}
-        <div className="lg:col-span-7 w-full max-w-xl mx-auto">
+        <div className="lg:col-span-7 w-full max-w-xl mx-auto space-y-4">
+          {/* Smooth Onboarding Progress Step Bar */}
+          <div className="flex items-center gap-3 px-1">
+            <div className="flex-1 h-2.5 rounded-full bg-slate-200/75 overflow-hidden p-0.5">
+              <motion.div
+                className="h-full rounded-full bg-gradient-to-r from-[#58CC02] via-[#1CB0F6] to-[#8B5CF6]"
+                animate={{ width: step === 'pick' ? '50%' : '100%' }}
+                transition={{ type: 'spring', stiffness: 220, damping: 24 }}
+              />
+            </div>
+            <span className="text-[11px] font-mono font-bold text-slate-500 tabular-nums shrink-0">
+              {step === 'pick' ? 'Step 1 of 2' : 'Step 2 of 2'}
+            </span>
+          </div>
+
           <AnimatePresence mode="wait">
             {step === 'pick' ? (
               <motion.div
@@ -330,7 +351,7 @@ export default function LoginPage() {
               >
                 <div className="text-center lg:text-left space-y-1.5">
                   <div className="lg:hidden flex justify-center pb-1">
-                    <NutmegMascot mood="happy" size="lg" />
+                    <SkillSparkMark size={52} animated />
                   </div>
                   <h1 className="font-[var(--font-display)] font-bold text-3xl sm:text-4xl text-slate-900">
                     Choose Your Portal
@@ -356,11 +377,11 @@ export default function LoginPage() {
                           intensity={4}
                           glowColor={r.glowColor}
                           onClick={() => selectRole(r, true)}
-                          className="p-5 cursor-pointer group"
+                          className="p-5 cursor-pointer group border-b-4"
                         >
                           <div className="flex items-center gap-4">
                             <div
-                              className={`w-14 h-14 rounded-2xl border bg-gradient-to-br ${r.tileBg} flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform`}
+                              className={`w-14 h-14 rounded-2xl border bg-gradient-to-br ${r.tileBg} flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform shadow-xs`}
                             >
                               <Icon className="w-7 h-7" />
                             </div>
@@ -656,7 +677,7 @@ export default function LoginPage() {
                                         : 'bg-white border border-slate-200 text-slate-300'
                                     }`}
                                   >
-                                    {filled ? (showPassword ? password[slot] : '★') : '•'}
+                                    {filled ? (showPassword ? password[slot] : <XpStarEmblem size={12} />) : '•'}
                                   </span>
                                 )
                               })}

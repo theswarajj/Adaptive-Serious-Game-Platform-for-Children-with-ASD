@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ArrowRight, CheckCircle2, Sparkles, X, Camera, Mic, Brain, Gamepad2, HeartHandshake, GraduationCap } from 'lucide-react'
 import NutmegMascot, { MascotMood } from './NutmegMascot'
+import { TrialOptionIcon, type TrialIconKind } from './QuestGlyph'
 import ConfettiBurst from './ConfettiBurst'
 import { GlassButton3D } from './PremiumMotion'
 import { useSensoryStore } from '../store/sensoryStore'
@@ -122,7 +123,7 @@ export default function InteractiveIntroWizard({ open, onClose }: InteractiveInt
   }
 
   return (
-    <div className="fixed inset-0 z-[90] bg-slate-950/50 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-[90] bg-sky-900/25 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
       <ConfettiBurst active={showConfetti} count={30} />
 
       <motion.div
@@ -272,10 +273,10 @@ export default function InteractiveIntroWizard({ open, onClose }: InteractiveInt
                   className="grid grid-cols-2 gap-3"
                 >
                   {[
-                    { id: 'happy', label: '😊 Happy & Proud', right: true },
-                    { id: 'sleepy', label: '😴 Super Sleepy', right: false },
-                    { id: 'angry', label: '😠 Grumpy', right: false },
-                    { id: 'shy', label: '🙈 Hiding', right: false },
+                    { id: 'happy', kind: 'happy' as TrialIconKind, label: 'Happy & Proud', right: true },
+                    { id: 'sleepy', kind: 'sleepy' as TrialIconKind, label: 'Super Sleepy', right: false },
+                    { id: 'angry', kind: 'angry' as TrialIconKind, label: 'Grumpy', right: false },
+                    { id: 'shy', kind: 'shy' as TrialIconKind, label: 'Hiding', right: false },
                   ].map((choice) => {
                     const picked = quizAnswer === choice.id
                     return (
@@ -283,7 +284,7 @@ export default function InteractiveIntroWizard({ open, onClose }: InteractiveInt
                         key={choice.id}
                         type="button"
                         onClick={() => handleQuizPick(choice.id, choice.right)}
-                        className={`p-3.5 rounded-2xl border-2 border-b-4 font-bold text-sm text-left transition-all cursor-pointer active:translate-y-0.5 ${
+                        className={`p-3.5 rounded-2xl border-2 border-b-4 font-bold text-sm text-left transition-all cursor-pointer active:translate-y-0.5 flex items-center gap-2.5 ${
                           picked && choice.right
                             ? 'border-[#58CC02] bg-emerald-50 text-emerald-800'
                             : picked && !choice.right
@@ -291,7 +292,8 @@ export default function InteractiveIntroWizard({ open, onClose }: InteractiveInt
                             : 'border-slate-200 bg-white/90 hover:border-[#1CB0F6] text-slate-800'
                         }`}
                       >
-                        {choice.label}
+                        <TrialOptionIcon kind={choice.kind} size={22} />
+                        <span>{choice.label}</span>
                       </button>
                     )
                   })}

@@ -25,8 +25,8 @@ import string
 import statistics
 import difflib
 import queue
-from collections import deque
-from PIL import Image, ImageDraw, ImageFont
+from collections import deque, OrderedDict
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 os.environ.setdefault('YOLO_CONFIG_DIR', os.path.join(tempfile.gettempdir(), 'ultralytics'))
 import mediapipe as mp
 
@@ -900,16 +900,16 @@ def _get_l1_backdrop(w: int, h: int, theme: str = "sky") -> np.ndarray:
         return cached.copy()
 
     palettes = {
-        "sky": (np.array([48, 24, 10], dtype=np.float32), np.array([98, 56, 20], dtype=np.float32), (185, 225, 255)),
-        "starlight": (np.array([48, 16, 14], dtype=np.float32), np.array([92, 34, 28], dtype=np.float32), (170, 220, 255)),
-        "emerald": (np.array([44, 34, 10], dtype=np.float32), np.array([78, 66, 22], dtype=np.float32), (160, 245, 220)),
-        "mirror": (np.array([56, 16, 44], dtype=np.float32), np.array([98, 28, 72], dtype=np.float32), (235, 190, 255)),
-        "stage": (np.array([58, 22, 24], dtype=np.float32), np.array([92, 42, 48], dtype=np.float32), (220, 235, 255)),
-        "scanner": (np.array([50, 28, 20], dtype=np.float32), np.array([78, 64, 34], dtype=np.float32), (180, 245, 240)),
-        "studio": (np.array([42, 28, 18], dtype=np.float32), np.array([86, 52, 24], dtype=np.float32), (140, 215, 255)),
-        "social": (np.array([34, 48, 20], dtype=np.float32), np.array([58, 86, 36], dtype=np.float32), (170, 245, 210)),
-        "traffic": (np.array([38, 42, 24], dtype=np.float32), np.array([58, 72, 34], dtype=np.float32), (155, 240, 200)),
-        "motion": (np.array([44, 46, 22], dtype=np.float32), np.array([74, 72, 32], dtype=np.float32), (195, 245, 235)),
+        "sky": (np.array([255, 250, 244], dtype=np.float32), np.array([248, 238, 224], dtype=np.float32), (185, 215, 245)),
+        "starlight": (np.array([254, 248, 242], dtype=np.float32), np.array([244, 232, 220], dtype=np.float32), (160, 200, 245)),
+        "emerald": (np.array([246, 253, 244], dtype=np.float32), np.array([234, 246, 232], dtype=np.float32), (145, 215, 195)),
+        "mirror": (np.array([254, 246, 250], dtype=np.float32), np.array([246, 234, 245], dtype=np.float32), (215, 175, 235)),
+        "stage": (np.array([255, 247, 245], dtype=np.float32), np.array([245, 234, 236], dtype=np.float32), (190, 210, 240)),
+        "scanner": (np.array([250, 250, 244], dtype=np.float32), np.array([236, 244, 234], dtype=np.float32), (155, 215, 215)),
+        "studio": (np.array([255, 248, 240], dtype=np.float32), np.array([244, 236, 224], dtype=np.float32), (165, 205, 245)),
+        "social": (np.array([246, 252, 246], dtype=np.float32), np.array([234, 245, 238], dtype=np.float32), (150, 215, 185)),
+        "traffic": (np.array([248, 252, 245], dtype=np.float32), np.array([236, 244, 236], dtype=np.float32), (150, 210, 185)),
+        "motion": (np.array([248, 252, 247], dtype=np.float32), np.array([236, 246, 240], dtype=np.float32), (165, 220, 210)),
     }
     top_col, bot_col, dot_col = palettes.get(theme, palettes["sky"])
     grad_y = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None, None]
@@ -1018,6 +1018,115 @@ def _tick_l1_effects(frame: np.ndarray, popups: List[_L1FloatingPopup], rings: L
     popups[:] = alive_popups
 
 
+_HUD_OVERLAY_CACHE: "OrderedDict[tuple, Tuple[np.ndarray, np.ndarray]]" = OrderedDict()
+_HUD_FONT_CACHE: Dict[Tuple[str, int], Any] = {}
+
+
+def _bgr_to_rgba(bgr: Tuple[int, int, int], alpha: int = 255) -> Tuple[int, int, int, int]:
+    b, g, r = int(bgr[0]), int(bgr[1]), int(bgr[2])
+    return (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)), max(0, min(255, alpha)))
+
+
+def _get_hud_font(weight: str, size: int):
+    key = (weight, size)
+    cached = _HUD_FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    candidates = (
+        ["segoeuib.ttf", "comicbd.ttf", "calibrib.ttf", "arialbd.ttf"]
+        if weight == "bold"
+        else ["seguisb.ttf", "segoeui.ttf", "calibri.ttf", "arial.ttf"]
+    )
+    font = None
+    win_dir = os.environ.get("WINDIR", r"C:\Windows")
+    for fname in candidates:
+        p = os.path.join(win_dir, "Fonts", fname)
+        if os.path.exists(p):
+            try:
+                font = ImageFont.truetype(p, size)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+    _HUD_FONT_CACHE[key] = font
+    return font
+
+
+def _draw_star_rgba(draw, cx: float, cy: float, r_out: float, r_in: float, fill_rgba, outline_rgba=None):
+    pts = []
+    for i in range(10):
+        r = r_out if i % 2 == 0 else r_in
+        ang = -math.pi / 2 + i * (math.pi / 5)
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    draw.polygon(pts, fill=fill_rgba, outline=outline_rgba)
+
+
+def _draw_frosted_glass_patch(
+    frame: np.ndarray,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    cache_key: tuple,
+    render_fn,
+    shadow_pad: int = 10,
+):
+    """
+    Renders a rounded translucent frosted-glass HUD card with soft blurred shadow via Pillow
+    once per state key and composites onto `frame` at 60 FPS using slice alpha blending.
+    """
+    cached = _HUD_OVERLAY_CACHE.get(cache_key)
+    if cached is not None:
+        _HUD_OVERLAY_CACHE.move_to_end(cache_key)
+        patch_bgr, patch_alpha = cached
+    else:
+        tw = w + shadow_pad * 2
+        th = h + shadow_pad * 2
+        shadow_img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(shadow_img)
+        sd.rounded_rectangle(
+            [shadow_pad, shadow_pad + 4, shadow_pad + w, shadow_pad + h + 4],
+            radius=min(24, h // 2),
+            fill=(15, 23, 42, 46),
+        )
+        shadow_img = shadow_img.filter(ImageFilter.GaussianBlur(radius=5))
+
+        fg_img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+        fd = ImageDraw.Draw(fg_img)
+        render_fn(fd, shadow_pad, shadow_pad, w, h)
+
+        combined = Image.alpha_composite(shadow_img, fg_img)
+        arr = np.array(combined, dtype=np.uint8)
+        patch_bgr = np.ascontiguousarray(arr[:, :, [2, 1, 0]])
+        patch_alpha = (arr[:, :, 3:4].astype(np.float32) / 255.0)
+        _HUD_OVERLAY_CACHE[cache_key] = (patch_bgr, patch_alpha)
+        if len(_HUD_OVERLAY_CACHE) > 96:
+            _HUD_OVERLAY_CACHE.popitem(last=False)
+
+    fh, fw = frame.shape[:2]
+    px = int(x) - shadow_pad
+    py = int(y) - shadow_pad
+    ph, pw = patch_bgr.shape[:2]
+
+    dst_x1 = max(0, px)
+    dst_y1 = max(0, py)
+    dst_x2 = min(fw, px + pw)
+    dst_y2 = min(fh, py + ph)
+    if dst_x2 <= dst_x1 or dst_y2 <= dst_y1:
+        return
+
+    src_x1 = dst_x1 - px
+    src_y1 = dst_y1 - py
+    src_x2 = src_x1 + (dst_x2 - dst_x1)
+    src_y2 = src_y1 + (dst_y2 - dst_y1)
+
+    roi = frame[dst_y1:dst_y2, dst_x1:dst_x2]
+    a = patch_alpha[src_y1:src_y2, src_x1:src_x2]
+    src = patch_bgr[src_y1:src_y2, src_x1:src_x2]
+    roi[:] = (src * a + roi * (1.0 - a)).astype(np.uint8)
+
+
 def _draw_l1_glass_hud(
     frame: np.ndarray,
     title: str,
@@ -1027,23 +1136,82 @@ def _draw_l1_glass_hud(
     hint_text: str,
     accent_bgr: Tuple[int, int, int],
 ):
-    x1, y1, x2, y2 = 18, 16, 495, 96
-    _blend_rect_roi(frame, x1, y1, x2, y2, (18, 24, 38), 0.72)
-    cv2.rectangle(frame, (x1, y1), (x2, y2), accent_bgr, 2, cv2.LINE_AA)
+    hint_clip = (hint_text or "")[:48]
+    accent_rgba = _bgr_to_rgba(accent_bgr, 255)
+    key = ("l1_glass", title, score_label, int(score), int(streak), hint_clip, accent_bgr)
 
-    cv2.putText(frame, f"{title}  |  {score_label}: {score}", (x1 + 14, y1 + 30), cv2.FONT_HERSHEY_DUPLEX, 0.66, (255, 255, 255), 2, cv2.LINE_AA)
-    cv2.putText(frame, hint_text[:48], (x1 + 14, y1 + 56), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (205, 225, 245), 1, cv2.LINE_AA)
+    def _paint(draw, ox, oy, w, h):
+        # Soft translucent white frosted card with subtle glass edge & glossy top highlight
+        draw.rounded_rectangle(
+            [ox, oy, ox + w, oy + h],
+            radius=22,
+            fill=(255, 253, 250, 234),
+            outline=(226, 232, 240, 245),
+            width=2,
+        )
+        draw.rounded_rectangle(
+            [ox + 2, oy + 2, ox + w - 2, oy + 26],
+            radius=18,
+            fill=(255, 255, 255, 110),
+        )
+        # Left vibrant accent capsule bar
+        draw.rounded_rectangle(
+            [ox + 10, oy + 14, ox + 17, oy + h - 14],
+            radius=4,
+            fill=accent_rgba,
+        )
 
-    # 5-Star milestone meter dots
-    dot_y = y1 + 74
-    cycle_fill = score % 5 if score % 5 != 0 or score == 0 else 5
-    for idx in range(5):
-        dx = x1 + 22 + idx * 24
-        col = (60, 220, 255) if idx < cycle_fill else (65, 80, 105)
-        cv2.circle(frame, (dx, dot_y), 6, col, -1, cv2.LINE_AA)
-        cv2.circle(frame, (dx, dot_y), 6, (220, 235, 250), 1, cv2.LINE_AA)
-    milestone_txt = f"Streak x{streak}" if streak > 1 else "5-Star Goal"
-    cv2.putText(frame, milestone_txt, (x1 + 146, dot_y + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (130, 245, 190) if streak > 1 else (180, 200, 220), 1, cv2.LINE_AA)
+        f_title = _get_hud_font("bold", 20)
+        f_pill = _get_hud_font("bold", 15)
+        f_hint = _get_hud_font("reg", 14)
+
+        draw.text((ox + 28, oy + 14), title, font=f_title, fill=(15, 23, 42, 255))
+
+        # Top-right vibrant score pill badge
+        pill_txt = f"{score_label}: {score}"
+        tb = draw.textbbox((0, 0), pill_txt, font=f_pill)
+        pw = (tb[2] - tb[0]) + 22
+        px2 = ox + w - 16
+        px1 = px2 - pw
+        draw.rounded_rectangle(
+            [px1, oy + 12, px2, oy + 40],
+            radius=14,
+            fill=(236, 253, 245, 245),
+            outline=(110, 231, 183, 255),
+            width=2,
+        )
+        draw.text((px1 + pw // 2, oy + 26), pill_txt, font=f_pill, fill=(6, 95, 70, 255), anchor="mm")
+
+        # Subtitle guidance
+        draw.text((ox + 28, oy + 45), hint_clip, font=f_hint, fill=(71, 85, 105, 255))
+
+        # 5-Star milestone meter stars + Streak pill
+        star_y = oy + 77
+        cycle_fill = score % 5 if score % 5 != 0 or score == 0 else 5
+        for idx in range(5):
+            sx = ox + 38 + idx * 24
+            if idx < cycle_fill:
+                _draw_star_rgba(draw, sx, star_y, 9.5, 4.4, (245, 158, 11, 255), (217, 119, 6, 255))
+            else:
+                _draw_star_rgba(draw, sx, star_y, 8.5, 4.0, (226, 232, 240, 240), (203, 213, 225, 255))
+
+        if streak > 1:
+            m_txt = f"Streak x{streak}"
+            m_bg = (236, 253, 245, 255)
+            m_out = (52, 211, 153, 255)
+            m_fg = (4, 120, 87, 255)
+        else:
+            m_txt = "5-Star Goal"
+            m_bg = (241, 245, 249, 255)
+            m_out = (203, 213, 225, 255)
+            m_fg = (100, 116, 139, 255)
+        mb = draw.textbbox((0, 0), m_txt, font=f_pill)
+        mw = (mb[2] - mb[0]) + 18
+        mx1 = ox + 162
+        draw.rounded_rectangle([mx1, oy + 65, mx1 + mw, oy + 88], radius=11, fill=m_bg, outline=m_out, width=1)
+        draw.text((mx1 + mw // 2, oy + 76), m_txt, font=f_pill, fill=m_fg, anchor="mm")
+
+    _draw_frosted_glass_patch(frame, 18, 14, 496, 98, key, _paint)
 
 class BubbleHuntStreamSession(BaseGameStreamSession):
     def __init__(self, game_id: str, child_id: str):
@@ -1180,7 +1348,7 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         y = y_base + bob_offset
 
         pulse_r = r + 10 + int((math.sin(t * 4.5) + 1.0) * 5)
-        ring_col = (100, 245, 255) if is_bonus else tuple(min(255, c + 45) for c in color)
+        ring_col = (100, 245, 255) if is_bonus else tuple(min(255, c + 40) for c in color)
         cv2.circle(frame, (x, y), pulse_r, ring_col, 2, cv2.LINE_AA)
 
         if hovered:
@@ -1188,24 +1356,8 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
             cv2.circle(frame, (x, y), glow_r + 6, (130, 255, 170), 2, cv2.LINE_AA)
             cv2.circle(frame, (x, y), glow_r, (255, 255, 255), 4, cv2.LINE_AA)
 
-        # Translucent iridescent soap-bubble fill + inner prism glow (fast bounded ROI blend)
-        h_f, w_f = frame.shape[:2]
-        x1, y1 = max(0, x - r - 4), max(0, y - r - 4)
-        x2, y2 = min(w_f, x + r + 5), min(h_f, y + r + 5)
-        if x2 > x1 and y2 > y1:
-            roi = frame[y1:y2, x1:x2]
-            overlay = roi.copy()
-            lx, ly = x - x1, y - y1
-            cv2.circle(overlay, (lx, ly), r, color, -1, cv2.LINE_AA)
-            inner_tint = tuple(min(255, c + 65) for c in color)
-            cv2.circle(overlay, (lx, ly), max(8, int(r * 0.72)), inner_tint, -1, cv2.LINE_AA)
-            cv2.addWeighted(overlay, 0.52 if is_bonus else 0.44, roi, 0.48 if is_bonus else 0.56, 0, roi)
-
-        # Dual iridescent rim rings (outer luminous cyan/white + inner pastel sheen)
-        rim_outer = (210, 255, 255) if is_bonus else (255, 255, 255)
-        rim_inner = (130, 245, 255) if is_bonus else tuple(min(255, c + 70) for c in color)
-        cv2.circle(frame, (x, y), max(4, r - 3), rim_inner, 2, cv2.LINE_AA)
-        cv2.circle(frame, (x, y), r, rim_outer, 3, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), r, color, -1, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), r, (255, 255, 255) if not is_bonus else (210, 255, 255), 3, cv2.LINE_AA)
 
         if is_bonus:
             _draw_l1_star_poly(frame, x, y, r * 0.48, r * 0.22, (255, 255, 255), (255, 240, 160), 2, rot_rad=t * 0.8)
@@ -1214,7 +1366,6 @@ class BubbleHuntStreamSession(BaseGameStreamSession):
         shine_cy = y - r // 3
         cv2.ellipse(frame, (shine_cx, shine_cy), (r // 4, r // 6), -30, 0, 360, (255, 255, 255), -1, cv2.LINE_AA)
         cv2.circle(frame, (x - r // 2, y - r // 6), max(4, r // 11), (255, 255, 255), -1, cv2.LINE_AA)
-        cv2.circle(frame, (x + r // 3, y + r // 3), max(3, r // 14), (245, 255, 255), -1, cv2.LINE_AA)
 
         pts = []
         for i in range(16):
@@ -2097,27 +2248,56 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
         card_w, card_h = 288, 296
         card_x, card_y = w - card_w - 20, 20
         card_col = self.emotion_colors.get(self.target_emotion, (80, 220, 255))
+        card_rgba = _bgr_to_rgba(card_col, 255)
+        hold_pct = int(self.match_progress * 100)
+        matched_done = self.match_progress >= 0.95
+        hint_text = self.emotion_hints.get(self.target_emotion, "Match this expression!")
+        tkey = ("em_target", self.target_emotion, matched_done, hold_pct // 5, hint_text)
 
-        _blend_rect_roi(frame, card_x, card_y, card_x + card_w, card_y + card_h, (20, 16, 40), 0.84)
-        cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), card_col, 3, cv2.LINE_AA)
+        def _paint_target(draw, ox, oy, bw, bh):
+            draw.rounded_rectangle(
+                [ox, oy, ox + bw, oy + bh],
+                radius=24,
+                fill=(255, 253, 250, 238),
+                outline=(226, 232, 240, 245),
+                width=2,
+            )
+            draw.rounded_rectangle([ox + 12, oy + 8, ox + bw - 12, oy + 14], radius=3, fill=card_rgba)
 
-        cv2.putText(frame, "MAKE THIS FACE:", (card_x + 18, card_y + 28),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.60, (220, 225, 240), 1, cv2.LINE_AA)
+            f_sm = _get_hud_font("bold", 13)
+            f_lg = _get_hud_font("bold", 25)
+            f_hint = _get_hud_font("reg", 13)
+            f_btn = _get_hud_font("bold", 12)
 
-        emo_label = self.target_emotion.upper()
-        cv2.putText(frame, emo_label, (card_x + 18, card_y + 62),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.95, card_col, 2, cv2.LINE_AA)
+            draw.text((ox + 18, oy + 22), "MAKE THIS FACE:", font=f_sm, fill=(100, 116, 139, 255))
+            draw.text((ox + 18, oy + 40), self.target_emotion.upper(), font=f_lg, fill=(15, 23, 42, 255))
+
+            draw.text((ox + bw // 2, oy + 214), hint_text, font=f_hint, fill=(71, 85, 105, 255), anchor="mm")
+            hold_txt = "MATCHED!" if matched_done else f"HOLD: {hold_pct}%"
+            h_fg = (5, 150, 105, 255) if hold_pct > 50 else (71, 85, 105, 255)
+            draw.text((ox + bw // 2, oy + 238), hold_txt, font=_get_hud_font("bold", 16), fill=h_fg, anchor="mm")
+
+            draw.rounded_rectangle(
+                [ox + 28, oy + 256, ox + bw - 28, oy + 284],
+                radius=14,
+                fill=(241, 245, 249, 255),
+                outline=card_rgba,
+                width=2,
+            )
+            draw.text((ox + bw // 2, oy + 270), "TAP CARD TO PRACTICE", font=f_btn, fill=(15, 23, 42, 255), anchor="mm")
+
+        _draw_frosted_glass_patch(frame, card_x, card_y, card_w, card_h, tkey, _paint_target)
 
         cx = card_x + card_w // 2
         cy = card_y + 136
         face_r = 44
 
         track_r = 56
-        cv2.circle(frame, (cx, cy), track_r, (45, 45, 65), 7, cv2.LINE_AA)
+        cv2.circle(frame, (cx, cy), track_r, (228, 234, 242), 7, cv2.LINE_AA)
 
         if self.match_progress > 0.02:
             sweep_angle = int(360.0 * min(1.0, self.match_progress))
-            arc_col = (80, 255, 130) if self.match_progress > 0.60 else card_col
+            arc_col = (22, 175, 70) if self.match_progress > 0.60 else card_col
             cv2.ellipse(frame, (cx, cy), (track_r, track_r), -90, 0, sweep_angle, arc_col, 7, cv2.LINE_AA)
 
             tip_rad = math.radians(-90 + sweep_angle)
@@ -2128,56 +2308,52 @@ class EmotionMirrorStreamSession(BaseGameStreamSession):
 
         self._draw_cartoon_face(frame, self.target_emotion, cx, cy, face_r, now)
 
-        hint_text = self.emotion_hints.get(self.target_emotion, "Match this expression!")
-        hs = cv2.getTextSize(hint_text, cv2.FONT_HERSHEY_DUPLEX, 0.45, 1)[0]
-        cv2.putText(frame, hint_text, (cx - hs[0] // 2, card_y + 214),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.45, (215, 220, 235), 1, cv2.LINE_AA)
-
-        hold_txt = f"HOLD: {int(self.match_progress * 100)}%" if self.match_progress < 0.95 else "MATCHED!"
-        hcol = (80, 255, 130) if self.match_progress > 0.50 else (200, 210, 225)
-        hsize = cv2.getTextSize(hold_txt, cv2.FONT_HERSHEY_DUPLEX, 0.55, 2)[0]
-        cv2.putText(frame, hold_txt, (cx - hsize[0] // 2, card_y + 244),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.55, hcol, 2, cv2.LINE_AA)
-
-        # Interactive tap-to-practice pill hint
-        cv2.rectangle(frame, (card_x + 28, card_y + 258), (card_x + card_w - 28, card_y + 284), (48, 36, 78), -1)
-        cv2.rectangle(frame, (card_x + 28, card_y + 258), (card_x + card_w - 28, card_y + 284), card_col, 1, cv2.LINE_AA)
-        tap_txt = "TAP CARD TO PRACTICE"
-        ts2 = cv2.getTextSize(tap_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.43, 1)[0]
-        cv2.putText(frame, tap_txt, (cx - ts2[0] // 2, card_y + 276), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (235, 230, 255), 1, cv2.LINE_AA)
-
     def _draw_hud(self, frame, now):
         """Draws the Top-Left Player Score, Streak & Live Mirror Match Meter."""
-        _blend_rect_roi(frame, 20, 20, 410, 128, (20, 16, 40), 0.82)
-        cv2.rectangle(frame, (20, 20), (410, 128), (185, 115, 255), 2, cv2.LINE_AA)
-
-        score_txt = f"Matched: {self.score}"
-        cv2.putText(frame, score_txt, (34, 52),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.78, (80, 255, 160), 2, cv2.LINE_AA)
-        streak_txt = f"Streak x{self.streak}" if self.streak > 1 else f"Set: {len(self.emotions_matched)}/4"
-        cv2.putText(frame, streak_txt, (240, 52),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.65, (80, 225, 255), 2, cv2.LINE_AA)
-
         if self.current_detected == self.target_emotion and self.match_progress > 0.2:
             status_txt = f"GREAT! Holding {self.current_detected} ({int(self.current_confidence * 100)}%)"
-            st_col = (80, 255, 130)
+            st_col = (5, 150, 105, 255)
         elif self.current_detected != "Looking away":
             status_txt = f"Mirror: {self.current_detected} ({int(self.current_confidence * 100)}%)"
-            st_col = (220, 225, 240)
+            st_col = (30, 41, 59, 255)
         else:
             status_txt = "Look at mirror or tap right card to practice!"
-            st_col = (180, 190, 215)
+            st_col = (100, 116, 139, 255)
 
-        cv2.putText(frame, status_txt[:42], (34, 84),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.48, st_col, 1, cv2.LINE_AA)
-
-        # Live confidence gauge bar
-        bx1, by1, bx2, by2 = 34, 98, 392, 112
-        cv2.rectangle(frame, (bx1, by1), (bx2, by2), (42, 38, 65), -1)
         fill_frac = max(0.04, min(1.0, self.match_progress if self.match_progress > 0 else self.current_confidence))
-        fill_x = bx1 + int((bx2 - bx1) * fill_frac)
-        bar_col = (80, 255, 130) if self.match_progress > 0.5 else (180, 120, 255)
-        cv2.rectangle(frame, (bx1, by1), (fill_x, by2), bar_col, -1)
+        fill_bucket = int(fill_frac * 40)
+        hkey = ("em_hud", self.score, self.streak, len(self.emotions_matched), status_txt[:42], fill_bucket, self.match_progress > 0.5)
+
+        def _paint_em_hud(draw, ox, oy, bw, bh):
+            draw.rounded_rectangle(
+                [ox, oy, ox + bw, oy + bh],
+                radius=22,
+                fill=(255, 253, 250, 236),
+                outline=(226, 232, 240, 245),
+                width=2,
+            )
+            draw.rounded_rectangle([ox + 10, oy + 14, ox + 17, oy + bh - 14], radius=4, fill=(139, 92, 246, 255))
+
+            f_bold = _get_hud_font("bold", 19)
+            f_pill = _get_hud_font("bold", 14)
+            f_st = _get_hud_font("reg", 14)
+
+            draw.rounded_rectangle([ox + 28, oy + 14, ox + 172, oy + 46], radius=14, fill=(236, 253, 245, 255), outline=(110, 231, 183, 255), width=2)
+            draw.text((ox + 100, oy + 30), f"Matched: {self.score}", font=f_bold, fill=(6, 95, 70, 255), anchor="mm")
+
+            streak_txt = f"Streak x{self.streak}" if self.streak > 1 else f"Set: {len(self.emotions_matched)}/4"
+            draw.rounded_rectangle([ox + 184, oy + 14, ox + bw - 18, oy + 46], radius=14, fill=(240, 249, 255, 255), outline=(125, 211, 252, 255), width=2)
+            draw.text((ox + 184 + (bw - 202) // 2, oy + 30), streak_txt, font=f_pill, fill=(3, 105, 161, 255), anchor="mm")
+
+            draw.text((ox + 28, oy + 55), status_txt[:42], font=f_st, fill=st_col)
+
+            bar_x1, bar_y1, bar_x2, bar_y2 = ox + 28, oy + 80, ox + bw - 20, oy + 94
+            draw.rounded_rectangle([bar_x1, bar_y1, bar_x2, bar_y2], radius=7, fill=(226, 232, 240, 255))
+            fw = max(14, int((bar_x2 - bar_x1) * (fill_bucket / 40.0)))
+            bar_col = (34, 197, 94, 255) if self.match_progress > 0.5 else (139, 92, 246, 255)
+            draw.rounded_rectangle([bar_x1, bar_y1, bar_x1 + fw, bar_y2], radius=7, fill=bar_col)
+
+        _draw_frosted_glass_patch(frame, 20, 18, 392, 110, hkey, _paint_em_hud)
 
     def _draw_intro(self, frame, now):
         elapsed = now - self.phase_start
@@ -2634,41 +2810,39 @@ class BodySaysItStreamSession(BaseGameStreamSession):
             is_locked = (self.locked_option == opt_num)
             is_holding = (self.hold_selection == opt_num and self.locked_option is None)
 
+            accent_bgr = self.emotion_colors.get(label, (0, 220, 255))
             if is_locked:
                 is_correct = (opt_num == round_data["correct_option"])
-                bg_col = (180, 255, 180) if is_correct else (180, 190, 255)
-                border_col = (40, 220, 50) if is_correct else (80, 80, 240)
-                thick = 4
+                fill_rgba = (220, 252, 231, 245) if is_correct else (254, 226, 226, 245)
+                out_rgba = (34, 197, 94, 255) if is_correct else (239, 68, 68, 255)
             elif self.locked_option is not None and opt_num == round_data["correct_option"]:
-                bg_col = (200, 255, 200)
-                border_col = (40, 220, 50)
-                thick = 3
+                fill_rgba = (220, 252, 231, 245)
+                out_rgba = (34, 197, 94, 255)
             elif is_holding:
-                bg_col = self.emotion_card_colors.get(label, (255, 255, 255))
-                border_col = self.emotion_colors.get(label, (100, 100, 255))
-                thick = 3
+                fill_rgba = _bgr_to_rgba(self.emotion_card_colors.get(label, (255, 255, 255)), 246)
+                out_rgba = _bgr_to_rgba(accent_bgr, 255)
             else:
-                bg_col = (250, 250, 255)
-                border_col = (200, 205, 220)
-                thick = 2
+                fill_rgba = (255, 253, 250, 240)
+                out_rgba = (226, 232, 240, 245)
 
-            cv2.rectangle(canvas, (card_x, cy), (card_x + card_w, cy + card_h), bg_col, -1)
-            cv2.rectangle(canvas, (card_x, cy), (card_x + card_w, cy + card_h), border_col, thick, cv2.LINE_AA)
-            # Crisp left color accent strip per emotion choice
-            cv2.rectangle(canvas, (card_x, cy), (card_x + 7, cy + card_h), self.emotion_colors.get(label, (0, 220, 255)), -1)
+            hold_bucket = int(self.hold_progress * 30) if is_holding else -1
+            okey = ("bsi_opt", opt_num, label, fill_rgba, out_rgba, hold_bucket)
 
-            if is_holding and self.hold_progress > 0:
-                fill_w = int((card_w - 8) * self.hold_progress)
-                bar_y = cy + card_h - 8
-                prog_col = (0, 255, 120) if self.hold_progress > 0.6 else self.emotion_colors.get(label, (0, 230, 255))
-                cv2.rectangle(canvas, (card_x + 4, bar_y), (card_x + 4 + fill_w, bar_y + 4), prog_col, -1)
-                spark_x = card_x + 4 + fill_w
-                cv2.circle(canvas, (spark_x, bar_y + 2), 4, (255, 255, 255), -1, cv2.LINE_AA)
+            def _paint_opt(draw, ox, oy, bw, bh):
+                draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=18, fill=fill_rgba, outline=out_rgba, width=2)
+                draw.rounded_rectangle([ox + 8, oy + 12, ox + 15, oy + bh - 12], radius=4, fill=_bgr_to_rgba(accent_bgr, 255))
+                if hold_bucket > 0:
+                    fw = max(10, int((bw - 24) * (hold_bucket / 30.0)))
+                    pcol = (34, 197, 94, 255) if hold_bucket > 18 else _bgr_to_rgba(accent_bgr, 255)
+                    draw.rounded_rectangle([ox + 16, oy + bh - 10, ox + bw - 12, oy + bh - 5], radius=3, fill=(226, 232, 240, 220))
+                    draw.rounded_rectangle([ox + 16, oy + bh - 10, ox + 16 + fw, oy + bh - 5], radius=3, fill=pcol)
+
+            _draw_frosted_glass_patch(canvas, card_x, cy, card_w, card_h, okey, _paint_opt)
 
             if opt_num in self.finger_icons:
                 icon_img, inv_m = self.finger_icons[opt_num]
                 ih, iw = icon_img.shape[:2]
-                ix = card_x + 14
+                ix = card_x + 18
                 iy = cy + (card_h - ih) // 2
                 canvas[iy:iy+ih, ix:ix+iw] = (icon_img + canvas[iy:iy+ih, ix:ix+iw].astype(np.float32) * inv_m).astype(np.uint8)
 
@@ -2795,16 +2969,24 @@ class BodySaysItStreamSession(BaseGameStreamSession):
         cv2.putText(canvas, txt, (cx - ts[0] // 2, badge_y), cv2.FONT_HERSHEY_DUPLEX, 0.45, col, 1, cv2.LINE_AA)
 
     def _draw_hud(self, canvas):
-        score_txt = f"Stars: {self.score}  |  Set {len(self.emotions_identified)}/4"
-        cv2.rectangle(canvas, (30, 456), (310, 510), (22, 24, 38), -1)
-        cv2.rectangle(canvas, (30, 456), (310, 510), (0, 220, 255), 2, cv2.LINE_AA)
-        cv2.putText(canvas, score_txt, (44, 492), cv2.FONT_HERSHEY_DUPLEX, 0.66, (80, 255, 150), 2, cv2.LINE_AA)
+        score_txt = f"Stars: {self.score}   •   Set {len(self.emotions_identified)}/4"
+        skey = ("bsi_hud", self.score, len(self.emotions_identified))
+
+        def _paint_score(draw, ox, oy, bw, bh):
+            draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=18, fill=(255, 253, 250, 240), outline=(125, 211, 252, 255), width=2)
+            _draw_star_rgba(draw, ox + 26, oy + bh // 2, 11, 5, (245, 158, 11, 255), (217, 119, 6, 255))
+            draw.text((ox + 44, oy + bh // 2), score_txt, font=_get_hud_font("bold", 17), fill=(15, 23, 42, 255), anchor="lm")
+
+        _draw_frosted_glass_patch(canvas, 30, 456, 290, 54, skey, _paint_score)
 
         if self.streak > 1:
-            streak_txt = f"x{self.streak} Streak!"
-            cv2.rectangle(canvas, (30, 522), (225, 562), (35, 24, 20), -1)
-            cv2.rectangle(canvas, (30, 522), (225, 562), (255, 145, 40), 2, cv2.LINE_AA)
-            cv2.putText(canvas, streak_txt, (45, 550), cv2.FONT_HERSHEY_DUPLEX, 0.62, (255, 205, 60), 2, cv2.LINE_AA)
+            st_key = ("bsi_st", self.streak)
+
+            def _paint_st(draw, ox, oy, bw, bh):
+                draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=16, fill=(255, 247, 237, 244), outline=(251, 146, 60, 255), width=2)
+                draw.text((ox + bw // 2, oy + bh // 2), f"Streak x{self.streak}!", font=_get_hud_font("bold", 16), fill=(194, 65, 12, 255), anchor="mm")
+
+            _draw_frosted_glass_patch(canvas, 30, 522, 195, 42, st_key, _paint_st)
 
     def _run_loop(self):
         last_time = time.time()
@@ -3296,22 +3478,31 @@ class PatternTrailStreamSession(BaseGameStreamSession):
 
             # Top-Left Stylized Glass Stage & Glyph Card
             stage_label = "SEE • NUMBERS" if self.char.isdigit() else "FOLLOW • LETTERS"
-            _blend_rect_roi(frame, 20, 16, 275, 96, (18, 26, 40), 0.74)
-            cv2.rectangle(frame, (20, 16), (275, 96), (100, 225, 255), 2, cv2.LINE_AA)
-            cv2.putText(frame, stage_label, (34, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (120, 240, 220), 1, cv2.LINE_AA)
-            cv2.putText(frame, f"Trace: {self.char}   Score: {self.score}", (34, 78), cv2.FONT_HERSHEY_DUPLEX, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
+            pt_lkey = ("pt_left", stage_label, self.char, self.score)
+
+            def _paint_pt_left(draw, ox, oy, bw, bh):
+                draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=22, fill=(255, 253, 250, 238), outline=(226, 232, 240, 245), width=2)
+                draw.rounded_rectangle([ox + 10, oy + 12, ox + 17, oy + bh - 12], radius=4, fill=(245, 158, 11, 255))
+                draw.text((ox + 28, oy + 14), stage_label, font=_get_hud_font("bold", 12), fill=(180, 83, 9, 255))
+                draw.text((ox + 28, oy + 36), f"Trace: {self.char}   •   Score: {self.score}", font=_get_hud_font("bold", 21), fill=(15, 23, 42, 255))
+
+            _draw_frosted_glass_patch(frame, 18, 16, 286, 80, pt_lkey, _paint_pt_left)
 
             # Top-Right Progress Bar & % Badge
             n_pts = len(self.path_points)
             pct = int((self.progress_idx / max(1, n_pts - 1)) * 100) if n_pts else 0
-            _blend_rect_roi(frame, w - 265, 16, w - 20, 92, (18, 26, 40), 0.74)
-            cv2.rectangle(frame, (w - 265, 16), (w - 20, 92), (80, 235, 150), 2, cv2.LINE_AA)
-            cv2.putText(frame, f"Progress: {pct}%", (w - 246, 48), cv2.FONT_HERSHEY_DUPLEX, 0.72, (110, 255, 170), 2, cv2.LINE_AA)
-            bar_x1, bar_y1, bar_x2, bar_y2 = w - 246, 62, w - 38, 76
-            cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x2, bar_y2), (45, 60, 82), -1)
-            fill_x = bar_x1 + int((bar_x2 - bar_x1) * (pct / 100.0))
-            if fill_x > bar_x1:
-                cv2.rectangle(frame, (bar_x1, bar_y1), (fill_x, bar_y2), (90, 245, 165), -1)
+            pt_rkey = ("pt_right", pct)
+
+            def _paint_pt_right(draw, ox, oy, bw, bh):
+                draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=22, fill=(255, 253, 250, 238), outline=(226, 232, 240, 245), width=2)
+                draw.text((ox + 20, oy + 16), f"Progress: {pct}%", font=_get_hud_font("bold", 18), fill=(5, 150, 105, 255))
+                bar_x1, bar_y1, bar_x2, bar_y2 = ox + 20, oy + 48, ox + bw - 20, oy + 62
+                draw.rounded_rectangle([bar_x1, bar_y1, bar_x2, bar_y2], radius=7, fill=(226, 232, 240, 255))
+                fw = int((bar_x2 - bar_x1) * (pct / 100.0))
+                if fw > 8:
+                    draw.rounded_rectangle([bar_x1, bar_y1, bar_x1 + fw, bar_y2], radius=7, fill=(34, 197, 94, 255))
+
+            _draw_frosted_glass_patch(frame, w - 270, 16, 250, 78, pt_rkey, _paint_pt_right)
 
             if self.won_at is not None:
                 elapsed_won = (now - self.won_at) * 1000
@@ -6829,28 +7020,21 @@ class LookPointShareStreamSession(BaseGameStreamSession):
                     self._draw_progress_ring(frame, ax, ay, self.hold_progress)
 
 
-            # Prominent Center Instruction Badge placed directly below animals in completely visible area
-            its = cv2.getTextSize(self.instruction, cv2.FONT_HERSHEY_DUPLEX, 1.1, 2)[0]
-            pad_x = 32
-            badge_w = its[0] + pad_x * 2
-            bx1 = max(40, w // 2 - badge_w // 2)
-            bx2 = min(w - 40, w // 2 + badge_w // 2)
-            by1, by2 = 262, 322
+            # Prominent Center Instruction Pill Badge
+            f_lps_inst = _get_hud_font("bold", 24)
+            tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+            ib = tmp_d.textbbox((0, 0), self.instruction, font=f_lps_inst)
+            badge_w = min(w - 80, (ib[2] - ib[0]) + 64)
+            bx1 = w // 2 - badge_w // 2
+            lps_ikey = ("lps_inst", self.instruction, self.locked_correct)
 
-            _blend_rect_roi(frame, bx1, by1, bx2, by2, (18, 20, 32), 0.85)
+            def _paint_lps_inst(draw, ox, oy, bw, bh):
+                b_out = (34, 197, 94, 255) if self.locked_correct is True else ((239, 68, 68, 255) if self.locked_correct is False else (28, 176, 246, 255))
+                t_col = (5, 150, 105, 255) if self.locked_correct is True else ((220, 38, 38, 255) if self.locked_correct is False else (15, 23, 42, 255))
+                draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=28, fill=(255, 253, 250, 242), outline=b_out, width=3)
+                draw.text((ox + bw // 2, oy + bh // 2), self.instruction, font=f_lps_inst, fill=t_col, anchor="mm")
 
-            badge_border = (80, 240, 120) if (self.locked_correct is True) else (
-                (80, 80, 240) if (self.locked_correct is False) else (0, 210, 255)
-            )
-            cv2.rectangle(frame, (bx1, by1), (bx2, by2), badge_border, 2, cv2.LINE_AA)
-
-            txt_col = (120, 255, 140) if (self.locked_correct is True) else (
-                (140, 140, 255) if (self.locked_correct is False) else (0, 255, 255)
-            )
-            tx = w // 2 - its[0] // 2
-            ty = by1 + 42
-            cv2.putText(frame, self.instruction, (tx, ty), cv2.FONT_HERSHEY_DUPLEX, 1.1, (0, 0, 0), 6, cv2.LINE_AA)
-            cv2.putText(frame, self.instruction, (tx, ty), cv2.FONT_HERSHEY_DUPLEX, 1.1, txt_col, 2, cv2.LINE_AA)
+            _draw_frosted_glass_patch(frame, bx1, 260, badge_w, 60, lps_ikey, _paint_lps_inst)
 
             if finger_px:
                 # Draw index finger pointer dot with glow
@@ -6896,21 +7080,25 @@ class LookPointShareStreamSession(BaseGameStreamSession):
                 _tick_l1_effects(frame, self.popups, self.rings, dt)
 
             # Top Left Score HUD
-            _blend_rect_roi(frame, 25, 20, 410, 95, (15, 18, 30), 0.78)
-            cv2.rectangle(frame, (25, 20), (410, 95), (100, 220, 180), 3)
+            lps_hkey = ("lps_hud", self.score, self.total_rounds, self.streak)
 
-            score_txt = f"FOUND: {self.score}/{self.total_rounds}   STREAK: x{self.streak}"
-            cv2.putText(frame, score_txt, (45, 55), cv2.FONT_HERSHEY_DUPLEX, 0.75, (255, 255, 255), 2)
-            cv2.putText(frame, "LEVEL 4 | JOINT ATTENTION", (45, 80), cv2.FONT_HERSHEY_DUPLEX, 0.55, (120, 245, 200), 1)
+            def _paint_lps_hud(draw, ox, oy, bw, bh):
+                draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=22, fill=(255, 253, 250, 238), outline=(226, 232, 240, 245), width=2)
+                draw.rounded_rectangle([ox + 10, oy + 12, ox + 17, oy + bh - 12], radius=4, fill=(20, 184, 166, 255))
+                draw.text((ox + 28, oy + 14), f"FOUND: {self.score}/{self.total_rounds}   •   STREAK: x{self.streak}", font=_get_hud_font("bold", 19), fill=(15, 23, 42, 255))
+                draw.text((ox + 28, oy + 44), "LEVEL 4  •  JOINT ATTENTION", font=_get_hud_font("bold", 13), fill=(13, 148, 136, 255))
 
-            # Bottom assistive prompt bar
+            _draw_frosted_glass_patch(frame, 24, 18, 396, 76, lps_hkey, _paint_lps_hud)
+
+            # Bottom assistive prompt pill
             hint_txt = "POINT WITH FINGER OR TAP AN ANIMAL ABOVE"
-            hts = cv2.getTextSize(hint_txt, cv2.FONT_HERSHEY_DUPLEX, 0.56, 1)[0]
-            hx1 = w // 2 - hts[0] // 2 - 20
-            hx2 = w // 2 + hts[0] // 2 + 20
-            _blend_rect_roi(frame, hx1, h - 54, hx2, h - 18, (15, 24, 30), 0.72)
-            cv2.rectangle(frame, (hx1, h - 54), (hx2, h - 18), (100, 220, 180), 1, cv2.LINE_AA)
-            cv2.putText(frame, hint_txt, (w // 2 - hts[0] // 2, h - 30), cv2.FONT_HERSHEY_DUPLEX, 0.56, (230, 250, 245), 1, cv2.LINE_AA)
+            lps_pkey = ("lps_prompt", hint_txt)
+
+            def _paint_lps_prompt(draw, ox, oy, bw, bh):
+                draw.rounded_rectangle([ox, oy, ox + bw, oy + bh], radius=22, fill=(255, 253, 250, 236), outline=(153, 246, 228, 255), width=2)
+                draw.text((ox + bw // 2, oy + bh // 2), hint_txt, font=_get_hud_font("bold", 14), fill=(15, 23, 42, 255), anchor="mm")
+
+            _draw_frosted_glass_patch(frame, w // 2 - 230, h - 58, 460, 42, lps_pkey, _paint_lps_prompt)
 
             # Bottom webcam area kept clean and unclipped (instruction is centered at top below animal cards)
 
@@ -7194,66 +7382,69 @@ class MyTurnYourTurnStreamSession(BaseGameStreamSession):
         cv2.putText(canvas, badge_txt, (bx1 + 16, by1 + 20), cv2.FONT_HERSHEY_DUPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
 
     def _draw_hud(self, canvas, w, h):
-        bx, by, bw, bh = w - 440, 16, 420, 95
-        self._draw_rounded_rect(canvas, bx, by, bw, bh, (12, 16, 28), 0.8, 14)
-        cv2.rectangle(canvas, (bx, by), (bx + bw, by + bh), (120, 100, 255), 2, cv2.LINE_AA)
-
-        cv2.putText(canvas, f"STARS: {self.score}   STREAK: x{self.streak}   ROUNDS: {self.total_rounds}",
-                    (bx + 18, by + 30), cv2.FONT_HERSHEY_DUPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
-
+        bx, by, bw, bh = w - 442, 16, 422, 96
         avg_rt = (sum(self.response_times) / len(self.response_times)) if self.response_times else 0.0
         rt_str = f"{avg_rt:.2f}s" if avg_rt > 0 else "--"
-        cv2.putText(canvas, f"React: {rt_str} | Early: {self.premature_count} | Missed: {self.missed_count}",
-                    (bx + 18, by + 60), cv2.FONT_HERSHEY_DUPLEX, 0.56, (255, 215, 80), 1, cv2.LINE_AA)
+        mkey = ("mtyt_hud", self.score, self.streak, self.total_rounds, rt_str, self.premature_count, self.missed_count)
 
-        cv2.putText(canvas, "LEVEL 4 | TURN-TAKING & IMPULSE CONTROL",
-                    (bx + 18, by + 84), cv2.FONT_HERSHEY_DUPLEX, 0.48, (120, 240, 200), 1, cv2.LINE_AA)
+        def _paint_mtyt_hud(draw, ox, oy, pw, ph):
+            draw.rounded_rectangle([ox, oy, ox + pw, oy + ph], radius=22, fill=(255, 253, 250, 238), outline=(226, 232, 240, 245), width=2)
+            draw.rounded_rectangle([ox + 10, oy + 14, ox + 17, oy + ph - 14], radius=4, fill=(139, 92, 246, 255))
+            draw.text((ox + 28, oy + 14), f"STARS: {self.score}  •  STREAK: x{self.streak}  •  ROUNDS: {self.total_rounds}", font=_get_hud_font("bold", 16), fill=(15, 23, 42, 255))
+            draw.text((ox + 28, oy + 42), f"React: {rt_str}  •  Early: {self.premature_count}  •  Missed: {self.missed_count}", font=_get_hud_font("reg", 14), fill=(180, 83, 9, 255))
+            draw.text((ox + 28, oy + 66), "LEVEL 4  •  TURN-TAKING & IMPULSE CONTROL", font=_get_hud_font("bold", 12), fill=(5, 150, 105, 255))
 
-        # Interactive bottom Turn Pad hint
+        _draw_frosted_glass_patch(canvas, bx, by, bw, bh, mkey, _paint_mtyt_hud)
+
+        # Interactive bottom Turn Pad Pill
         pad_w, pad_h = 560, 48
         px1 = (w - pad_w) // 2
         py1 = h - pad_h - 18
-        if self.state == MTYT_STATE_GREEN:
-            pad_col = (20, 95, 45)
-            pad_border = (80, 255, 130)
-            pad_txt = "GREEN LIGHT! RAISE HAND OR TAP SCREEN NOW!"
-        else:
-            pad_col = (20, 25, 38)
-            pad_border = (80, 110, 235)
-            pad_txt = "WAIT FOR GREEN SIGNAL... HANDS DOWN!"
-        self._draw_rounded_rect(canvas, px1, py1, pad_w, pad_h, pad_col, 0.85, 24)
-        cv2.rectangle(canvas, (px1, py1), (px1 + pad_w, py1 + pad_h), pad_border, 2, cv2.LINE_AA)
-        pts_txt = cv2.getTextSize(pad_txt, cv2.FONT_HERSHEY_DUPLEX, 0.58, 1)[0]
-        cv2.putText(canvas, pad_txt, (px1 + (pad_w - pts_txt[0]) // 2, py1 + 30), cv2.FONT_HERSHEY_DUPLEX, 0.58, (245, 252, 250), 1, cv2.LINE_AA)
+        is_green = self.state == MTYT_STATE_GREEN
+        pkey = ("mtyt_pad", is_green)
+
+        def _paint_mtyt_pad(draw, ox, oy, pw, ph):
+            if is_green:
+                fill, out, fg = (220, 252, 231, 246), (34, 197, 94, 255), (6, 95, 70, 255)
+                txt = "GREEN LIGHT! RAISE HAND OR TAP SCREEN NOW!"
+            else:
+                fill, out, fg = (255, 253, 250, 240), (147, 197, 253, 255), (30, 58, 138, 255)
+                txt = "WAIT FOR GREEN SIGNAL... HANDS DOWN!"
+            draw.rounded_rectangle([ox, oy, ox + pw, oy + ph], radius=24, fill=fill, outline=out, width=2)
+            draw.text((ox + pw // 2, oy + ph // 2), txt, font=_get_hud_font("bold", 15), fill=fg, anchor="mm")
+
+        _draw_frosted_glass_patch(canvas, px1, py1, pad_w, pad_h, pkey, _paint_mtyt_pad)
 
     def _draw_center_banner(self, canvas, w, h, now):
         bx1 = max(210, w // 2 - 270)
-        by1 = 20
+        by1 = 18
         bw = 540
-        bh = 75
 
         if self.state == MTYT_STATE_RED:
-            pulse = math.sin(now * 5.0) * 0.08
-            self._draw_rounded_rect(canvas, bx1, by1, bw, bh, (25, 15, 20), 0.82, 16)
-            cv2.rectangle(canvas, (bx1, by1), (bx1 + bw, by1 + bh), (60, 60, 255), 2, cv2.LINE_AA)
-            cv2.putText(canvas, "ROBOT'S TURN -- WAIT...", (bx1 + 35, by1 + 42),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.85 + pulse, (80, 100, 255), 2, cv2.LINE_AA)
-            cv2.putText(canvas, "Keep hands down and wait for GREEN signal!", (bx1 + 55, by1 + 65),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.52, (200, 210, 230), 1, cv2.LINE_AA)
+            rkey = ("mtyt_red",)
+
+            def _paint_red(draw, ox, oy, pw, ph):
+                draw.rounded_rectangle([ox, oy, ox + pw, oy + ph], radius=22, fill=(255, 241, 242, 244), outline=(244, 63, 94, 255), width=3)
+                draw.text((ox + pw // 2, oy + 28), "ROBOT'S TURN — WAIT...", font=_get_hud_font("bold", 24), fill=(190, 18, 60, 255), anchor="mm")
+                draw.text((ox + pw // 2, oy + 56), "Keep hands down and wait for GREEN signal!", font=_get_hud_font("reg", 15), fill=(71, 85, 105, 255), anchor="mm")
+
+            _draw_frosted_glass_patch(canvas, bx1, by1, bw, 76, rkey, _paint_red)
 
         elif self.state == MTYT_STATE_GREEN:
-            pulse = math.sin(now * 12.0) * 0.12
             elapsed_green = now - (self.green_start or now)
             remain_ratio = max(0.0, 1.0 - (elapsed_green / MTYT_GREEN_TIMEOUT_S))
+            rbucket = int(remain_ratio * 35)
+            gkey = ("mtyt_green", rbucket)
 
-            self._draw_rounded_rect(canvas, bx1, by1, bw, bh + 14, (15, 35, 20), 0.88, 16)
-            cv2.rectangle(canvas, (bx1, by1), (bx1 + bw, by1 + bh + 14), (80, 255, 100), 3, cv2.LINE_AA)
-            cv2.putText(canvas, "YOUR TURN! REACH UP NOW!", (bx1 + 25, by1 + 42),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.9 + pulse, (100, 255, 120), 2, cv2.LINE_AA)
+            def _paint_green(draw, ox, oy, pw, ph):
+                draw.rounded_rectangle([ox, oy, ox + pw, oy + ph], radius=22, fill=(236, 253, 245, 246), outline=(34, 197, 94, 255), width=3)
+                draw.text((ox + pw // 2, oy + 28), "YOUR TURN! REACH UP NOW!", font=_get_hud_font("bold", 25), fill=(4, 120, 87, 255), anchor="mm")
+                bar_x1, bar_y1, bar_x2, bar_y2 = ox + 28, oy + 56, ox + pw - 28, oy + 72
+                draw.rounded_rectangle([bar_x1, bar_y1, bar_x2, bar_y2], radius=8, fill=(209, 250, 229, 255))
+                fw = max(12, int((bar_x2 - bar_x1) * (rbucket / 35.0)))
+                draw.rounded_rectangle([bar_x1, bar_y1, bar_x1 + fw, bar_y2], radius=8, fill=(16, 185, 129, 255))
 
-            bar_w = int((bw - 40) * remain_ratio)
-            cv2.rectangle(canvas, (bx1 + 20, by1 + 58), (bx1 + 20 + bar_w, by1 + 72), (0, 240, 255), -1)
-            cv2.rectangle(canvas, (bx1 + 20, by1 + 58), (bx1 + bw - 20, by1 + 72), (50, 100, 70), 1)
+            _draw_frosted_glass_patch(canvas, bx1, by1, bw, 88, gkey, _paint_green)
 
         elif self.state == MTYT_STATE_FEEDBACK:
             elapsed_fb = now - (self.feedback_start or now)
@@ -7961,37 +8152,32 @@ class CopyMyMoveStreamSession(BaseGameStreamSession):
         cv2.putText(canvas, pct_txt, (bx + bw + 12, by + 19), cv2.FONT_HERSHEY_DUPLEX, 0.65, (0, 240, 255), 2, cv2.LINE_AA)
 
     def _draw_hud(self, canvas):
-        bx, by, bw, bh = 20, 14, 480, 96
-        self._draw_rounded_rect(canvas, bx, by, bw, bh, (12, 16, 28), 0.8, 14)
-        cv2.rectangle(canvas, (bx, by), (bx + bw, by + bh), (120, 100, 255), 2, cv2.LINE_AA)
+        bx, by, bw, bh = 20, 14, 490, 98
+        gc = CMM_GESTURE_COLORS.get(self.current_gesture, (0, 210, 255))
+        cmm_key = ("cmm_hud", self.score, self.round_num, self.streak, self.current_gesture, self.status, gc)
 
-        # Header
-        cv2.putText(canvas, f"COPIED: {self.score}   ROUND: {self.round_num}   STREAK: x{self.streak}",
-                    (bx + 18, by + 30), cv2.FONT_HERSHEY_DUPLEX, 0.68, (255, 255, 255), 2, cv2.LINE_AA)
+        def _paint_cmm_hud(draw, ox, oy, pw, ph):
+            draw.rounded_rectangle([ox, oy, ox + pw, oy + ph], radius=22, fill=(255, 253, 250, 238), outline=(226, 232, 240, 245), width=2)
+            draw.rounded_rectangle([ox + 10, oy + 14, ox + 17, oy + ph - 14], radius=4, fill=_bgr_to_rgba(gc, 255))
+            draw.text((ox + 28, oy + 14), f"COPIED: {self.score}   •   ROUND: {self.round_num}   •   STREAK: x{self.streak}", font=_get_hud_font("bold", 15), fill=(71, 85, 105, 255))
+            draw.text((ox + 28, oy + 36), f"DO THIS: {self.current_gesture.upper()}", font=_get_hud_font("bold", 21), fill=(15, 23, 42, 255))
+            draw.text((ox + 28, oy + 68), self.status[:54], font=_get_hud_font("reg", 14), fill=(3, 105, 161, 255))
 
-        # Move Prompt
-        gc = CMM_GESTURE_COLORS.get(self.current_gesture, (0, 255, 255))
-        cv2.putText(canvas, f"DO THIS: {self.current_gesture.upper()}",
-                    (bx + 18, by + 60), cv2.FONT_HERSHEY_DUPLEX, 0.78, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(canvas, f"DO THIS: {self.current_gesture.upper()}",
-                    (bx + 18, by + 60), cv2.FONT_HERSHEY_DUPLEX, 0.78, gc, 2, cv2.LINE_AA)
-
-        # Status text
-        cv2.putText(canvas, self.status, (bx + 18, by + 84), cv2.FONT_HERSHEY_DUPLEX, 0.55, (200, 220, 240), 1, cv2.LINE_AA)
+        _draw_frosted_glass_patch(canvas, bx, by, bw, bh, cmm_key, _paint_cmm_hud)
 
         # Assistive Practice Pill (bottom center)
-        ch, cw = canvas.shape[:2]
-        px1, py1, px2, py2 = 400, 638, 880, 692
-        self._draw_rounded_rect(canvas, px1, py1, px2 - px1, py2 - py1, (16, 36, 40), 0.85, 24)
-        cv2.rectangle(canvas, (px1, py1), (px2, py2), (90, 235, 195), 2, cv2.LINE_AA)
-        ptxt = "HOLD POSE IN CAM | TAP HERE WHEN DONE"
-        pts_w = cv2.getTextSize(ptxt, cv2.FONT_HERSHEY_DUPLEX, 0.52, 1)[0]
-        cv2.putText(canvas, ptxt, (px1 + (px2 - px1 - pts_w[0]) // 2, py1 + 33),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.52, (230, 252, 245), 1, cv2.LINE_AA)
+        ptxt = "HOLD POSE IN CAM  •  TAP HERE TO PRACTICE"
+        cmm_pkey = ("cmm_pill", ptxt)
+
+        def _paint_cmm_pill(draw, ox, oy, pw, ph):
+            draw.rounded_rectangle([ox, oy, ox + pw, oy + ph], radius=24, fill=(255, 253, 250, 238), outline=(153, 246, 228, 255), width=2)
+            draw.text((ox + pw // 2, oy + ph // 2), ptxt, font=_get_hud_font("bold", 14), fill=(15, 23, 42, 255), anchor="mm")
+
+        _draw_frosted_glass_patch(canvas, 400, 642, 480, 44, cmm_pkey, _paint_cmm_pill)
 
     def _run_loop(self):
         self.last_time = time.time()
-        vignette_lut = np.linspace(190, 255, 90, dtype=np.uint16)[:, None, None]
+        vignette_lut = np.linspace(240, 255, 90, dtype=np.uint16)[:, None, None]
 
         while self.is_running:
             t0_perf = time.perf_counter()

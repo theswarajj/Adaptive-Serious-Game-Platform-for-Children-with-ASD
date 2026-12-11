@@ -243,19 +243,19 @@ export function AmbientAuroraBg() {
     <div aria-hidden className="fixed inset-0 pointer-events-none overflow-hidden z-0">
       <div
         className="absolute -top-40 -left-32 w-[480px] h-[480px] rounded-full blur-3xl opacity-45 animate-aurora"
-        style={{ background: 'radial-gradient(circle, rgba(28, 176, 246, 0.24), transparent 70%)' }}
+        style={{ background: 'radial-gradient(circle, rgba(48, 187, 250, 0.24), transparent 70%)' }}
       />
       <div
-        className="absolute top-1/4 -right-36 w-[520px] h-[520px] rounded-full blur-3xl opacity-40 animate-aurora"
+        className="absolute top-1/4 -right-36 w-[520px] h-[520px] rounded-full blur-3xl opacity-38 animate-aurora"
         style={{
-          background: 'radial-gradient(circle, rgba(88, 204, 2, 0.2), transparent 70%)',
+          background: 'radial-gradient(circle, rgba(48, 187, 250, 0.18), transparent 70%)',
           animationDelay: '4s',
         }}
       />
       <div
-        className="absolute -bottom-36 left-1/3 w-[440px] h-[440px] rounded-full blur-3xl opacity-35 animate-aurora"
+        className="absolute -bottom-36 left-1/3 w-[440px] h-[440px] rounded-full blur-3xl opacity-32 animate-aurora"
         style={{
-          background: 'radial-gradient(circle, rgba(255, 150, 0, 0.16), transparent 70%)',
+          background: 'radial-gradient(circle, rgba(14, 165, 233, 0.15), transparent 70%)',
           animationDelay: '8s',
         }}
       />

@@ -575,19 +575,19 @@ export default function AIStudentBriefCard({
         </div>
       )}
 
-      {/* ── Band Score Certificate Plaque & Strict AI Rubric Panel ─────────── */}
-      <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 sm:p-6 shadow-xl border border-amber-400/35 ring-1 ring-white/10 space-y-5 relative overflow-hidden">
+      {/* ── Band Score Certificate Plaque (80% White / #30BBFA Azure Blue) ───── */}
+      <div className="rounded-3xl bg-gradient-to-br from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white p-5 sm:p-6 shadow-[0_22px_48px_-14px_rgba(48,187,250,0.45)] border-2 border-white/80 ring-1 ring-sky-200/60 space-y-5 relative overflow-hidden">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="flex items-center gap-4">
-            <div className="w-[88px] h-[88px] rounded-2xl bg-gradient-to-br from-amber-300 via-amber-500 to-amber-700 p-0.5 shadow-[0_0_24px_rgba(245,158,11,0.35)] shrink-0">
-              <div className="w-full h-full rounded-[14px] bg-slate-950 flex flex-col items-center justify-center ring-1 ring-amber-300/20">
-                <span className="text-[9px] font-bold uppercase tracking-widest text-amber-300/80 mb-0.5">
+            <div className="w-[88px] h-[88px] rounded-2xl bg-white/95 p-1 shadow-[0_12px_28px_-8px_rgba(3,105,161,0.4)] shrink-0">
+              <div className="w-full h-full rounded-[12px] bg-gradient-to-b from-sky-50 to-white border border-sky-200 flex flex-col items-center justify-center">
+                <span className="text-[9px] font-bold uppercase tracking-widest text-[#0284C7] mb-0.5">
                   Band
                 </span>
-                <span className="font-[var(--font-display)] font-bold text-2xl text-white tabular-nums leading-none">
+                <span className="font-[var(--font-display)] font-bold text-2xl text-slate-900 tabular-nums leading-none">
                   {band.effectiveBand.toFixed(1)}
                 </span>
-                <span className="text-[10px] font-mono font-bold text-amber-300 mt-1">/ 10.0</span>
+                <span className="text-[10px] font-mono font-bold text-[#0284C7] mt-1">/ 10.0</span>
               </div>
             </div>
 
@@ -596,8 +596,8 @@ export default function AIStudentBriefCard({
                 <span
                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
                     band.teacherCertified
-                      ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40'
-                      : 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                      ? 'bg-white text-[#0284C7] border border-white'
+                      : 'bg-white/20 text-white border border-white/40'
                   }`}
                 >
                   <Award className="w-3.5 h-3.5" />
@@ -605,7 +605,7 @@ export default function AIStudentBriefCard({
                     {band.teacherCertified ? 'Teacher-Certified Performance Band' : 'Awaiting Teacher Certification'}
                   </span>
                 </span>
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white/10 text-sky-200">
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white/20 text-white border border-white/30">
                   Strict AI Valuation: {band.aiSuggestedBand.toFixed(1)} / 10
                 </span>
               </div>
@@ -617,43 +617,43 @@ export default function AIStudentBriefCard({
                 {band.effectiveTierLabel}
               </h3>
 
-              <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
+              <p className="text-xs text-sky-50/95 leading-relaxed max-w-2xl">
                 {band.educatorRemarks}
               </p>
 
               {/* Inline 0.0–10.0 Visual Band Scale Bar */}
               <div className="pt-2.5 max-w-xl space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-300/90">
+                <div className="flex items-center justify-between text-[10px] font-mono text-sky-50">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
-                    AI Benchmark: <strong className="text-sky-200">{band.aiSuggestedBand.toFixed(1)}</strong>
+                    <span className="w-2 h-2 rounded-full bg-white inline-block" />
+                    AI Benchmark: <strong className="text-white">{band.aiSuggestedBand.toFixed(1)}</strong>
                   </span>
                   {band.teacherCertified ? (
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" />
-                      Certified Final Band: <strong className="text-amber-300">{band.effectiveBand.toFixed(1)}</strong>
+                      <span className="w-2 h-2 rounded-full bg-amber-300 inline-block" />
+                      Certified Final Band: <strong className="text-amber-200">{band.effectiveBand.toFixed(1)}</strong>
                     </span>
                   ) : (
-                    <span className="text-amber-300/80">Pending Educator Certification</span>
+                    <span className="text-sky-100">Pending Educator Certification</span>
                   )}
                 </div>
 
-                <div className="relative h-3.5 rounded-full bg-slate-950/90 border border-white/10 overflow-visible flex items-center px-0.5">
+                <div className="relative h-3.5 rounded-full bg-sky-900/35 border border-white/30 overflow-visible flex items-center px-0.5">
                   <div
-                    className="h-2 rounded-full bg-gradient-to-r from-amber-500/80 via-sky-400/80 to-emerald-400/90 transition-all duration-500"
+                    className="h-2 rounded-full bg-gradient-to-r from-white via-amber-200 to-emerald-300 transition-all duration-500"
                     style={{ width: `${Math.min(Math.max(band.effectiveBand * 10, 2), 100)}%` }}
                   />
                   {[2, 4, 6, 8].map((tick) => (
                     <span
                       key={tick}
-                      className="absolute top-0 bottom-0 w-px bg-white/15 pointer-events-none"
+                      className="absolute top-0 bottom-0 w-px bg-white/30 pointer-events-none"
                       style={{ left: `${tick * 10}%` }}
                     />
                   ))}
                   {/* AI Benchmark pin */}
                   <span
                     title={`AI Benchmark: ${band.aiSuggestedBand.toFixed(1)} / 10`}
-                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-sky-300 border-2 border-slate-950 shadow-[0_0_8px_rgba(56,189,248,0.8)] pointer-events-none"
+                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white border-2 border-[#0284C7] shadow-sm pointer-events-none"
                     style={{ left: `${Math.min(Math.max(band.aiSuggestedBand * 10, 2), 98)}%` }}
                   />
                   {/* Certified Final Band pin */}
@@ -911,44 +911,44 @@ export default function AIStudentBriefCard({
       {/* ── Interactive Live Official 4th-Page Certificate Preview ────────── */}
       <details
         open
-        className="group rounded-3xl border border-amber-300/80 bg-gradient-to-br from-[#FFFDF7] via-[#FEF9EA] to-[#FDF5DC] shadow-[0_14px_38px_-14px_rgba(180,83,9,0.28)] overflow-hidden"
+        className="group rounded-3xl border border-sky-200 bg-gradient-to-br from-white via-[#F8FCFF] to-[#EBF7FF] shadow-[0_14px_38px_-14px_rgba(48,187,250,0.28)] overflow-hidden"
       >
         <summary
           onClick={() => playTapSound()}
-          className="list-none cursor-pointer px-5 py-3.5 bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-950 text-white flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/40 select-none"
+          className="list-none cursor-pointer px-5 py-3.5 bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#30BBFA] text-white flex flex-wrap items-center justify-between gap-2 border-b border-sky-200/70 select-none"
         >
           <div className="flex items-center gap-2.5">
-            <Award className="w-4 h-4 text-amber-300 shrink-0" />
-            <span className="text-xs font-bold tracking-wider uppercase text-amber-100">
-              Official Performance Certificate — Live Parchment Preview
+            <Award className="w-4 h-4 text-white shrink-0" />
+            <span className="text-xs font-bold tracking-wider uppercase text-white">
+              Official Performance Certificate — Live Preview
             </span>
-            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-400/20 text-amber-200 border border-amber-400/35">
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/20 text-white border border-white/35">
               Page 4 of Export PDF
             </span>
           </div>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-200 bg-white/10 px-3 py-1 rounded-full">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-white bg-white/20 px-3 py-1 rounded-full">
             <span>Toggle Preview</span>
             <ChevronDown className="w-3.5 h-3.5 transition-transform duration-200 group-open:rotate-180" />
           </span>
         </summary>
 
         <div className="p-4 sm:p-6">
-          <div className="rounded-2xl border-2 border-amber-500/65 p-1.5 bg-[#FFFDF8]">
-            <div className="rounded-xl border border-amber-400/45 bg-gradient-to-b from-[#FFFDF7] to-[#FEF9EC] p-5 sm:p-7 space-y-6 relative overflow-hidden">
+          <div className="rounded-2xl border-2 border-[#30BBFA]/70 p-1.5 bg-white">
+            <div className="rounded-xl border border-sky-200 bg-gradient-to-b from-white to-[#F4FAFF] p-5 sm:p-7 space-y-6 relative overflow-hidden">
               {/* Header Crest Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/80 pb-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-100 pb-4">
                 <div>
-                  <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-amber-800">
+                  <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#0284C7]">
                     {liveSchoolName}
                   </div>
                   <h3
                     style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
-                    className="text-2xl sm:text-3xl font-bold text-slate-950 leading-tight"
+                    className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight"
                   >
                     Certificate of Adaptive Achievement &amp; Standing
                   </h3>
                 </div>
-                <span className="px-3 py-1 rounded-full bg-slate-950 text-amber-300 font-mono text-[10px] font-bold border border-amber-400/50">
+                <span className="px-3 py-1 rounded-full bg-[#0284C7] text-white font-mono text-[10px] font-bold border border-[#30BBFA]">
                   {previewReport.verification.verificationCode}
                 </span>
               </div>
@@ -993,18 +993,18 @@ export default function AIStudentBriefCard({
                 </div>
 
                 <div className="flex flex-col items-center justify-center">
-                  <div className="w-36 h-36 rounded-full bg-gradient-to-br from-amber-300 via-amber-500 to-amber-700 p-1.5 shadow-[0_12px_28px_-8px_rgba(180,83,9,0.45)] flex items-center justify-center">
-                    <div className="w-full h-full rounded-full bg-slate-950 border border-amber-300/55 flex flex-col items-center justify-center text-center px-2">
-                      <span className="text-[8px] font-bold uppercase tracking-wider text-amber-300">
+                  <div className="w-36 h-36 rounded-full bg-gradient-to-br from-[#30BBFA] via-[#0EA5E9] to-[#0284C7] p-1.5 shadow-[0_12px_28px_-8px_rgba(48,187,250,0.48)] flex items-center justify-center">
+                    <div className="w-full h-full rounded-full bg-gradient-to-b from-[#0284C7] to-[#0EA5E9] border border-white/60 flex flex-col items-center justify-center text-center px-2">
+                      <span className="text-[8px] font-bold uppercase tracking-wider text-sky-100">
                         {band.teacherCertified ? 'Final Certified Band' : 'AI Benchmark'}
                       </span>
                       <div className="flex items-baseline justify-center gap-1 mt-0.5">
                         <span className="font-[var(--font-display)] font-bold text-3xl text-white tabular-nums">
                           {band.effectiveBand.toFixed(1)}
                         </span>
-                        <span className="text-xs font-bold text-slate-300">/ 10</span>
+                        <span className="text-xs font-bold text-sky-100">/ 10</span>
                       </div>
-                      <span className="text-[9px] font-mono font-bold text-emerald-300 mt-1">
+                      <span className="text-[9px] font-mono font-bold text-white/95 mt-1">
                         AI Strict: {band.aiSuggestedBand.toFixed(1)}
                       </span>
                     </div>
@@ -1026,10 +1026,10 @@ export default function AIStudentBriefCard({
 
               {/* Standing Crest Ribbon */}
               <div className="flex justify-center">
-                <div className="px-6 py-2 rounded-lg bg-slate-950 border border-amber-500/70 shadow-sm text-center">
+                <div className="px-6 py-2 rounded-lg bg-[#0284C7] border border-[#30BBFA] shadow-sm text-center">
                   <span
                     style={{ fontFamily: '"Cormorant Garamond", Georgia, serif' }}
-                    className="text-base sm:text-lg font-bold text-amber-300"
+                    className="text-base sm:text-lg font-bold text-white"
                   >
                     {band.effectiveTierLabel}
                   </span>
@@ -1065,12 +1065,12 @@ export default function AIStudentBriefCard({
                 </div>
 
                 <div className="flex flex-col items-center">
-                  <div className="w-16 h-16 rounded-full border-2 border-dashed border-amber-600/80 bg-amber-500/10 flex flex-col items-center justify-center shadow-inner">
-                    <span className="text-[7px] font-bold text-amber-800 tracking-wider">SKILLSPARK</span>
-                    <span className="px-2 py-0.5 rounded-full bg-slate-950 text-amber-300 text-[8px] font-bold my-0.5">
+                  <div className="w-16 h-16 rounded-full border-2 border-dashed border-[#30BBFA] bg-sky-50 flex flex-col items-center justify-center shadow-inner">
+                    <span className="text-[7px] font-bold text-[#0284C7] tracking-wider">SKILLSPARK</span>
+                    <span className="px-2 py-0.5 rounded-full bg-[#0284C7] text-white text-[8px] font-bold my-0.5">
                       VERIFIED
                     </span>
-                    <span className="text-[7px] font-bold text-emerald-700">OFFICIAL SEAL</span>
+                    <span className="text-[7px] font-bold text-[#0369A1]">OFFICIAL SEAL</span>
                   </div>
                 </div>
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import Nutmeg3D, { type Squirrel3DAction, type NutmegAccessory } from './Nutmeg3D'
 import Bruno3D, { type Dog3DAction, type BrunoAccessory } from './Bruno3D'
@@ -25,7 +25,7 @@ export interface SquirrelGuideTarget {
   selector: string
   label: string
   message: string
-  icon: string
+  icon: ReactNode
 }
 
 interface SquirrelGuideCompanionProps {

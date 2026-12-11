@@ -2,8 +2,6 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useState, useEffect, lazy, Suspense } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  Flame,
-  Star,
   Gamepad2,
   SlidersHorizontal,
   Trophy,
@@ -29,6 +27,14 @@ import { SkeletonCard, SkeletonCurriculum } from '../components/SkeletonLoader'
 import NutmegMascot from '../components/NutmegMascot'
 import PremiumGameCard, { getPremiumCardTheme, PremiumSceneArtwork } from '../components/PremiumGameCard'
 import SquirrelGuideCompanion, { type SquirrelGuideTarget } from '../components/SquirrelGuideCompanion'
+import QuestGlyph, {
+  BoltSparkIcon,
+  CalmLeafIcon,
+  SkillSparkMark,
+  StreakFlameIcon,
+  TreasureChestIcon,
+  XpStarEmblem,
+} from '../components/QuestGlyph'
 
 const Kid3DOrb = lazy(() => import('../components/Kid3DOrb'))
 import ConfettiBurst from '../components/ConfettiBurst'
@@ -54,12 +60,12 @@ import {
 } from '../utils/soundFx'
 
 const STICKER_COLLECTION = [
-  { id: 'bubble', title: 'Bubble Popping Ace', emoji: '🎈', desc: 'Popped 15+ bubbles with precision.', unlocked: true, color: 'from-amber-400 to-orange-500' },
-  { id: 'star', title: 'Star Gazer Navigator', emoji: '⭐', desc: 'Sustained smooth head tracking.', unlocked: true, color: 'from-sky-400 to-blue-500' },
-  { id: 'pattern', title: 'Pattern Trail Tracer', emoji: '✏️', desc: 'Traced shape ribbons smoothly.', unlocked: true, color: 'from-emerald-400 to-teal-500' },
-  { id: 'emotion', title: 'Emotion Detective', emoji: '🎭', desc: 'Mirrored expressive facial clues.', unlocked: true, color: 'from-purple-400 to-indigo-500' },
-  { id: 'story', title: 'Nutmeg Storyteller', emoji: '🐿️', desc: 'Described lively scenes clearly.', unlocked: true, color: 'from-rose-400 to-pink-500' },
-  { id: 'turn', title: 'Turn-Taking Champion', emoji: '🚦', desc: 'Practiced calm green-light turns.', unlocked: false, color: 'from-slate-400 to-slate-500' },
+  { id: 'bubble', gameId: 'bubble-hunt', title: 'Bubble Popping Ace', desc: 'Popped 15+ bubbles with precision.', unlocked: true, color: 'from-sky-100 to-cyan-100' },
+  { id: 'star', gameId: 'follow-the-star', title: 'Star Gazer Navigator', desc: 'Sustained smooth head tracking.', unlocked: true, color: 'from-amber-100 to-yellow-100' },
+  { id: 'pattern', gameId: 'pattern-trail', title: 'Pattern Trail Tracer', desc: 'Traced shape ribbons smoothly.', unlocked: true, color: 'from-emerald-100 to-teal-100' },
+  { id: 'emotion', gameId: 'emotion-mirror', title: 'Emotion Detective', desc: 'Mirrored expressive facial clues.', unlocked: true, color: 'from-purple-100 to-fuchsia-100' },
+  { id: 'story', gameId: 'talk-and-build', title: 'Nutmeg Storyteller', desc: 'Described lively scenes clearly.', unlocked: true, color: 'from-orange-100 to-amber-100' },
+  { id: 'turn', gameId: 'my-turn-your-turn', title: 'Turn-Taking Champion', desc: 'Practiced calm green-light turns.', unlocked: false, color: 'from-slate-100 to-slate-200' },
 ]
 
 export default function KidHome() {
@@ -151,7 +157,7 @@ export default function KidHome() {
           selector: '[data-guide="start-quest"]',
           label: `Play ${activeGame.name}`,
           message: `Tap "Start Adventure" to jump into "${activeGame.name}"!`,
-          icon: activeGame.icon,
+          icon: <QuestGlyph gameId={activeGame.id} size="sm" framed={false} className="!w-4 !h-4" />,
         },
       ]
       : []),
@@ -160,28 +166,28 @@ export default function KidHome() {
       selector: '[data-guide="learning-path"]',
       label: 'Quest Map',
       message: 'Follow the stepping stones one quest at a time.',
-      icon: '🗺️',
+      icon: <Map className="w-3.5 h-3.5 text-sky-600" />,
     },
     {
       id: 'sticker-album',
       selector: '[data-guide="sticker-album"]',
       label: 'Stickers',
       message: 'Open your Trophy Cabinet to view unlocked stickers!',
-      icon: '🏆',
+      icon: <Trophy className="w-3.5 h-3.5 text-amber-500" />,
     },
     {
       id: 'all-missions',
       selector: '[data-guide="all-missions"]',
       label: 'All Games',
       message: 'Browse all of your assigned activities in one place.',
-      icon: '🎮',
+      icon: <Gamepad2 className="w-3.5 h-3.5 text-violet-600" />,
     },
     {
       id: 'comfort-settings',
       selector: '[data-guide="comfort-settings"]',
       label: 'Calm Controls',
       message: 'Adjust calmer colors, larger text, or gentle audio anytime.',
-      icon: '🌿',
+      icon: <CalmLeafIcon size={14} />,
     },
   ]
 
@@ -197,9 +203,7 @@ export default function KidHome() {
       <div className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pointer-events-none">
         <nav className="max-w-5xl mx-auto rounded-2xl glass-surface px-4 h-16 flex items-center justify-between gap-2 pointer-events-auto">
           <Link to="/kid" className="flex items-center gap-2.5 no-underline">
-            <div className="w-10 h-10 rounded-xl glass-pill flex items-center justify-center">
-              <NutmegMascot mood="happy" size="sm" interactive={false} />
-            </div>
+            <SkillSparkMark size={38} animated />
             <div>
               <span className="font-[var(--font-display)] font-bold text-xl text-slate-900">
                 Skill<span className="text-[#58CC02]">Spark</span>
@@ -216,7 +220,7 @@ export default function KidHome() {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/12 border border-amber-300/60 text-amber-800"
               title="Daily Streak"
             >
-              <Flame className="w-4 h-4 text-[#FF9600] fill-[#FF9600]" />
+              <StreakFlameIcon size={16} />
               <span className="font-[var(--font-display)] font-bold text-xs tabular-nums">3d</span>
             </div>
 
@@ -224,7 +228,7 @@ export default function KidHome() {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-500/12 border border-sky-300/60 text-sky-800"
               title="Stars Earned"
             >
-              <Star className="w-4 h-4 text-[#1CB0F6] fill-[#1CB0F6]" />
+              <XpStarEmblem size={16} />
               <AnimatedCounter
                 value={studentProfile?.stars_earned ?? 15}
                 className="font-[var(--font-display)] font-bold text-xs"
@@ -304,7 +308,7 @@ export default function KidHome() {
         side="right"
         title="Comfort Controls"
         subtitle="Adjust colors, sounds & font size anytime"
-        icon="🌿"
+        icon={<CalmLeafIcon size={22} />}
       >
         <div className="space-y-4">
           <div className="p-4 rounded-2xl glass-surface flex items-center gap-3.5">
@@ -458,10 +462,10 @@ export default function KidHome() {
 
               {earnedBand !== null && (
                 <div
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-slate-900 to-indigo-950 text-amber-300 border border-amber-400/50 shadow-sm text-xs font-bold"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#30BBFA] text-white border border-sky-200 shadow-sm text-xs font-bold"
                   title="Official Educator-Certified Performance Band"
                 >
-                  <Award className="w-4 h-4 text-amber-400 shrink-0" />
+                  <Award className="w-4 h-4 text-white shrink-0" />
                   <span className="tabular-nums">Band {Number(earnedBand).toFixed(1)} / 10</span>
                 </div>
               )}
@@ -510,31 +514,33 @@ export default function KidHome() {
                   label: 'Warmup Quest',
                   done: completedCount >= 1 || assignments.length > 0,
                   detail: completedCount >= 1 ? 'Completed today' : 'Ready to launch',
-                  icon: '⚡',
+                  icon: <BoltSparkIcon size={20} />,
                 },
                 {
                   label: 'Collect 5 Stars',
                   done: completedCount >= 5,
                   detail: `${Math.min(5, completedCount)} / 5 stars`,
-                  icon: '🌟',
+                  icon: <XpStarEmblem size={20} />,
                 },
                 {
                   label: 'Treasure Chest',
                   done: completedCount >= 1,
                   detail: completedCount >= 1 ? 'Chest unlocked below' : 'Finish 1 quest',
-                  icon: '🧰',
+                  icon: <TreasureChestIcon size={20} />,
                 },
               ].map((goal) => (
                 <div
                   key={goal.label}
-                  className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-bold transition-colors ${
+                  className={`flex items-center justify-between px-3 py-2.5 rounded-2xl border text-xs font-bold transition-colors ${
                     goal.done
                       ? 'bg-emerald-50/75 border-emerald-200/80 text-emerald-900'
-                      : 'bg-white/70 border-slate-200/70 text-slate-600'
+                      : 'bg-white/75 border-slate-200/70 text-slate-600'
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span>{goal.icon}</span>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-white border border-slate-200/80 flex items-center justify-center shrink-0 shadow-xs">
+                      {goal.icon}
+                    </div>
                     <div className="truncate">
                       <div className="leading-tight truncate">{goal.label}</div>
                       <div className="text-[10px] font-semibold opacity-75">{goal.detail}</div>
@@ -566,9 +572,7 @@ export default function KidHome() {
                   </div>
                   <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-5">
                     <div className="flex items-center gap-4">
-                      <div className="w-18 h-18 rounded-3xl bg-white/95 border-2 border-white shadow-lg flex items-center justify-center text-4xl shrink-0">
-                        {activeGame.icon}
-                      </div>
+                      <QuestGlyph gameId={activeGame.id} size="xl" />
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/25 text-white border border-white/30 backdrop-blur-xs">
@@ -576,7 +580,7 @@ export default function KidHome() {
                             Up Next • Step #{activeAssignment.sequence_order || 1}
                           </span>
                           {spotlightLevel && (
-                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-900/25 text-white/95 border border-white/20">
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/20 text-white border border-white/35">
                               Level {activeGame.level}: {spotlightLevel.name}
                             </span>
                           )}
@@ -682,7 +686,7 @@ export default function KidHome() {
                           <div
                             className={`w-full mb-5 ${idx > 0 ? 'mt-7' : 'mt-1'} px-5 py-3.5 rounded-2xl text-white quest-chapter-banner quest-gleam-sweep flex items-center justify-between gap-3`}
                             style={{
-                              background: `linear-gradient(135deg, ${unitMeta.color}, #1E293B 150%)`,
+                              background: `linear-gradient(135deg, ${unitMeta.color}, #0284C7 145%)`,
                             }}
                           >
                             <div>
@@ -738,9 +742,10 @@ export default function KidHome() {
                             <motion.div
                               animate={softTheme ? undefined : { y: [0, -5, 0] }}
                               transition={{ duration: 1.7, repeat: Infinity, ease: 'easeInOut' }}
-                              className="relative mb-2.5 px-3.5 py-1 rounded-full bg-white text-[#1CB0F6] border-2 border-[#1CB0F6] text-[11px] font-black uppercase tracking-wider shadow-md"
+                              className="relative mb-2.5 px-3.5 py-1 rounded-full bg-white text-[#1CB0F6] border-2 border-[#1CB0F6] text-[11px] font-black uppercase tracking-wider shadow-md flex items-center gap-1"
                             >
-                              <span>Start ★</span>
+                              <span>Start</span>
+                              <XpStarEmblem size={13} />
                               <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-white border-r-2 border-b-2 border-[#1CB0F6] rotate-45" />
                             </motion.div>
                           )}
@@ -764,10 +769,16 @@ export default function KidHome() {
                                 to={`/kid/games/${g.id}`}
                                 onClick={() => playGameLaunchSound(g.level)}
                                 style={{ '--step-lip': stepLip } as React.CSSProperties}
-                                className={`w-22 h-22 rounded-full flex flex-col items-center justify-center text-3xl no-underline quest-step-3d ${stepBg}`}
+                                className={`w-22 h-22 rounded-full flex flex-col items-center justify-center no-underline quest-step-3d ${stepBg}`}
                               >
-                                <span>{isCompleted ? '⭐' : g.icon}</span>
-                                <span className="text-[10px] font-mono font-bold mt-0.5 tabular-nums opacity-90">
+                                <div className="w-12 h-12 rounded-2xl bg-white/95 shadow-xs flex items-center justify-center">
+                                  {isCompleted ? (
+                                    <XpStarEmblem size={30} />
+                                  ) : (
+                                    <QuestGlyph gameId={g.id} size="sm" framed={false} />
+                                  )}
+                                </div>
+                                <span className="text-[10px] font-mono font-bold mt-1 tabular-nums opacity-95">
                                   #{asg.sequence_order || idx + 1}
                                 </span>
                               </Link>
@@ -874,7 +885,7 @@ export default function KidHome() {
       {/* Sticker Album Modal */}
       <AnimatePresence>
         {showStickers && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-sky-900/25 backdrop-blur-sm">
             <motion.div
               initial={{ scale: 0.92, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -916,9 +927,13 @@ export default function KidHome() {
                       }`}
                   >
                     <div
-                      className={`w-14 h-14 rounded-2xl flex items-center justify-center text-3xl shadow-sm bg-gradient-to-tr ${badge.color}`}
+                      className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm bg-gradient-to-tr border border-white ${badge.color}`}
                     >
-                      {badge.unlocked ? badge.emoji : '🔒'}
+                      {badge.unlocked ? (
+                        <QuestGlyph gameId={badge.gameId} size="sm" framed={false} />
+                      ) : (
+                        <Lock className="w-6 h-6 text-slate-400" />
+                      )}
                     </div>
                     <div>
                       <h4 className="font-[var(--font-display)] font-bold text-xs text-slate-900">

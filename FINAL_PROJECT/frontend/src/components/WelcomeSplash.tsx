@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Sparkles, ArrowRight, Play, ShieldCheck, Layers } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import NutmegMascot from './NutmegMascot'
+import QuestGlyph from './QuestGlyph'
 import { useSensoryStore } from '../store/sensoryStore'
 import { playTapSound, playMascotChirp, playGameLaunchSound } from '../utils/soundFx'
 
@@ -13,24 +14,24 @@ interface WelcomeSplashProps {
 
 const SLIDE_HIGHLIGHTS = [
   {
-    badge: 'Levels 1–2 • Attention & Emotion AI',
+    badge: 'Levels 1–2 • Attention & Emotion Vision',
     title: 'Play with Hands, Gaze & Expressions',
-    desc: 'Camera quests respond at 35 FPS as children pop balloons, trace letters, and mirror emotions safely.',
-    icon: '🪞',
+    desc: 'Camera quests respond smoothly as children pop balloons, trace letters, and mirror emotions safely.',
+    gameId: 'emotion-mirror',
     accent: 'from-sky-50 to-indigo-50 border-sky-200',
   },
   {
     badge: 'Level 3 • Dual Speech Engine',
     title: 'Confidence Through Voice & Stories',
     desc: 'Nutmeg listens patiently with supportive prompts—zero harsh buzzers, always encouraging next tries.',
-    icon: '🗣️',
+    gameId: 'talk-and-build',
     accent: 'from-amber-50 to-orange-50 border-amber-200',
   },
   {
     badge: 'Levels 4–5 • Social & Real-World Sims',
     title: 'Practice Everyday Life in 3D Worlds',
     desc: 'Take reciprocal turns, explore a 3D school day, ride community transit, and shop independently.',
-    icon: '🚌',
+    gameId: 'community-travel-simulator',
     accent: 'from-emerald-50 to-teal-50 border-emerald-200',
   },
 ]
@@ -118,9 +119,7 @@ export default function WelcomeSplash({ onStartTour, onEnterHomepage }: WelcomeS
                   transition={{ duration: 0.28, ease: 'easeOut' }}
                   className={`p-5 rounded-2xl border-2 bg-gradient-to-r ${SLIDE_HIGHLIGHTS[slideIdx].accent} flex items-center gap-4`}
                 >
-                  <div className="w-14 h-14 rounded-2xl bg-white shadow-sm border border-white flex items-center justify-center text-3xl shrink-0">
-                    {SLIDE_HIGHLIGHTS[slideIdx].icon}
-                  </div>
+                  <QuestGlyph gameId={SLIDE_HIGHLIGHTS[slideIdx].gameId} size="lg" />
                   <div className="min-w-0">
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
                       {SLIDE_HIGHLIGHTS[slideIdx].badge}

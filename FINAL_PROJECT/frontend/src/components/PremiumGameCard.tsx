@@ -5,6 +5,7 @@ import type { GameDefinition } from '../types/game'
 import { LEVEL_INFO } from '../data/games'
 import { useSensoryStore } from '../store/sensoryStore'
 import { playGameLaunchSound, playGentleNudge } from '../utils/soundFx'
+import QuestGlyph from './QuestGlyph'
 
 export interface PremiumGameCardProps {
   game: GameDefinition
@@ -53,7 +54,7 @@ const DEFAULT_THEME_CONFIG = {
 const GAME_THEME_MAP: Record<string, Partial<typeof DEFAULT_THEME_CONFIG>> = {
   'bubble-hunt': DEFAULT_THEME_CONFIG,
   'follow-the-star': {
-    bannerBg: 'linear-gradient(135deg, #1E1B4B 0%, #312E81 52%, #0F172A 100%)',
+    bannerBg: 'linear-gradient(135deg, #0284C7 0%, #30BBFA 55%, #4F46E5 100%)',
     borderAccent: 'border-indigo-300/90',
     glowColor: 'rgba(251, 191, 36, 0.32)',
     pillText: 'text-amber-100 bg-white/15 border-amber-300/40',
@@ -185,7 +186,7 @@ const GAME_THEME_MAP: Record<string, Partial<typeof DEFAULT_THEME_CONFIG>> = {
     launchBorder: 'border-emerald-300/85 shadow-[0_22px_50px_-14px_rgba(16,185,129,0.34)]',
   },
   'my-turn-your-turn': {
-    bannerBg: 'linear-gradient(135deg, #065F46 0%, #0F766E 50%, #1E293B 100%)',
+    bannerBg: 'linear-gradient(135deg, #0D9488 0%, #0284C7 55%, #30BBFA 100%)',
     borderAccent: 'border-teal-300/95',
     glowColor: 'rgba(20, 184, 166, 0.38)',
     ringClass: 'ring-teal-200/85 border-teal-400 shadow-[0_18px_40px_-12px_rgba(20,184,166,0.4)]',
@@ -227,7 +228,7 @@ const GAME_THEME_MAP: Record<string, Partial<typeof DEFAULT_THEME_CONFIG>> = {
     launchBorder: 'border-teal-300/85 shadow-[0_22px_50px_-14px_rgba(15,118,110,0.34)]',
   },
   'community-travel-simulator': {
-    bannerBg: 'linear-gradient(135deg, #065F46 0%, #0284C7 54%, #1E293B 100%)',
+    bannerBg: 'linear-gradient(135deg, #0284C7 0%, #0EA5E9 52%, #30BBFA 100%)',
     borderAccent: 'border-sky-300/95',
     glowColor: 'rgba(14, 165, 233, 0.38)',
     ringClass: 'ring-sky-200/85 border-emerald-400 shadow-[0_18px_40px_-12px_rgba(2,132,199,0.4)]',
@@ -429,7 +430,7 @@ export function PremiumSceneArtwork({ gameId, calmMode }: { gameId: string; calm
     return (
       <svg viewBox="0 0 220 110" className="w-full h-full pointer-events-none select-none opacity-95">
         {/* Futuristic AI Scanner Bracket Box */}
-        <rect x="132" y="20" width="66" height="66" rx="12" fill="#0F172A" fillOpacity="0.45" stroke="#5EEAD4" strokeWidth="2" strokeDasharray="10 6" />
+        <rect x="132" y="20" width="66" height="66" rx="12" fill="#0284C7" fillOpacity="0.28" stroke="#5EEAD4" strokeWidth="2" strokeDasharray="10 6" />
         {/* Corner Bracket Accents */}
         <path d="M 132 32 L 132 20 L 144 20 M 186 20 L 198 20 L 198 32 M 132 74 L 132 86 L 144 86 M 186 86 L 198 86 L 198 74" fill="none" stroke="#FDE047" strokeWidth="3" strokeLinecap="round" />
         {/* Target Cup / Apple Core Icon inside Scanner */}
@@ -586,7 +587,7 @@ export function PremiumSceneArtwork({ gameId, calmMode }: { gameId: string; calm
     return (
       <svg viewBox="0 0 220 110" className="w-full h-full pointer-events-none select-none opacity-95">
         {/* Traffic Signal Housing */}
-        <rect x="148" y="14" width="38" height="82" rx="12" fill="#0F172A" fillOpacity="0.88" stroke="#5EEAD4" strokeWidth="2" />
+        <rect x="148" y="14" width="38" height="82" rx="12" fill="#0284C7" fillOpacity="0.88" stroke="#E0F2FE" strokeWidth="2" />
         {/* Red Wait Light */}
         <circle cx="167" cy="34" r="10" fill="#EF4444" stroke="#FCA5A5" strokeWidth="2" />
         {/* Amber Ready Dim Light */}
@@ -620,7 +621,7 @@ export function PremiumSceneArtwork({ gameId, calmMode }: { gameId: string; calm
     return (
       <svg viewBox="0 0 220 110" className="w-full h-full pointer-events-none select-none opacity-95">
         {/* Mirror Pose Frame + Stick Figure + Hand Badges */}
-        <rect x="128" y="16" width="76" height="78" rx="16" fill="#0F172A" fillOpacity="0.38" stroke="#67E8F9" strokeWidth="2.2" />
+        <rect x="128" y="16" width="76" height="78" rx="16" fill="#0284C7" fillOpacity="0.32" stroke="#E0F2FE" strokeWidth="2.2" />
         <motion.g
           transform="translate(166, 54)"
           animate={calmMode ? undefined : { y: [0, -3, 0] }}
@@ -688,7 +689,7 @@ export function PremiumSceneArtwork({ gameId, calmMode }: { gameId: string; calm
           animate={calmMode ? undefined : { scale: [1, 1.15, 1] }}
           transition={{ duration: 2.0, repeat: Infinity }}
         />
-        <text x="192" y="38" textAnchor="middle" fontSize="11">🚏</text>
+        <circle cx="192" cy="34" r="4" fill="#FFFFFF" />
       </svg>
     )
   }
@@ -716,7 +717,7 @@ export function PremiumSceneArtwork({ gameId, calmMode }: { gameId: string; calm
           transition={{ duration: 2.2, repeat: Infinity }}
         >
           <circle cx="0" cy="0" r="13" fill="#10B981" stroke="#FEF08A" strokeWidth="2" />
-          <text x="0" y="5" textAnchor="middle" fontSize="13">✓</text>
+          <path d="M -5 0.5 L -1.5 4.2 L 5.2 -3.5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
         </motion.g>
       </svg>
     )
@@ -840,7 +841,7 @@ export default function PremiumGameCard({
                 Active
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-900/60 text-slate-200 backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/90 text-[#0369A1] border border-sky-200 shadow-xs backdrop-blur-sm">
                 <Lock className="w-2.5 h-2.5" /> Locked
               </span>
             )}
@@ -849,12 +850,8 @@ export default function PremiumGameCard({
 
         <div className={compact ? 'px-4 pb-4 pt-0 relative z-10' : 'px-5 pb-4 pt-0 relative z-10'}>
           <div className="flex items-end justify-between gap-3 -mt-6 mb-2.5">
-            <div
-              className={`${
-                compact ? 'w-13 h-13 text-2xl rounded-2xl' : 'w-15 h-15 text-3xl rounded-2xl'
-              } bg-gradient-to-br ${theme.iconBg} border-2 flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform`}
-            >
-              {game.icon}
+            <div className="shrink-0 group-hover:scale-105 transition-transform drop-shadow-md">
+              <QuestGlyph gameId={game.id} size={compact ? 'md' : 'lg'} />
             </div>
 
             <div className="flex items-center gap-1.5 text-slate-400">

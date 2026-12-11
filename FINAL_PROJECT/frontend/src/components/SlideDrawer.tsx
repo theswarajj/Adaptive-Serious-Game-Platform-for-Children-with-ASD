@@ -8,7 +8,7 @@ export interface SlideDrawerProps {
   onClose: () => void
   title?: string
   subtitle?: string
-  icon?: string
+  icon?: React.ReactNode
   side?: 'right' | 'left'
   widthClass?: string
   children: React.ReactNode
@@ -51,7 +51,7 @@ export default function SlideDrawer({
               playTapSound()
               onClose()
             }}
-            className="fixed inset-0 bg-slate-950/40 backdrop-blur-sm"
+            className="fixed inset-0 bg-sky-900/25 backdrop-blur-sm"
           />
 
           <motion.aside

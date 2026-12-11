@@ -21,6 +21,7 @@ import {
   HeartHandshake,
   Printer,
   Pencil,
+  Sparkles,
 } from 'lucide-react'
 import {
   DEFAULT_SCHOOL_NAME,
@@ -53,6 +54,7 @@ import { getGameById } from '../data/games'
 import { SkeletonProfile360, SkeletonCurriculum } from '../components/SkeletonLoader'
 import SlideDrawer from '../components/SlideDrawer'
 import NutmegMascot from '../components/NutmegMascot'
+import QuestGlyph from '../components/QuestGlyph'
 import UserAvatar from '../components/UserAvatar'
 import ProfileSettingsModal from '../components/ProfileSettingsModal'
 import AIStudentBriefCard from '../components/AIStudentBriefCard'
@@ -591,7 +593,7 @@ export default function ParentDashboard() {
         side="left"
         title="Parent Portal"
         subtitle="Switch workspace view"
-        icon="👨‍👩‍👧"
+        icon={<HeartHandshake className="w-5 h-5 text-amber-600" />}
         widthClass="max-w-xs"
       >
         <div className="space-y-2">
@@ -620,7 +622,7 @@ export default function ParentDashboard() {
         side="right"
         title="Home Carryover Guide"
         subtitle="Short daily habits that reinforce school sessions"
-        icon="💡"
+        icon={<Sparkles className="w-5 h-5 text-amber-500" />}
       >
         <div className="space-y-4">
           <div className="p-4 rounded-2xl glass-surface flex items-center gap-3.5">
@@ -983,8 +985,8 @@ export default function ParentDashboard() {
                                         {rec.focus_domain}
                                       </span>
                                       {rec.teacher_approved === 1 && (
-                                        <span className="text-[10px] font-bold text-emerald-700">
-                                          ✓ Teacher Synced
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700">
+                                          <CheckCircle2 className="w-3 h-3" /> Teacher Synced
                                         </span>
                                       )}
                                     </div>
@@ -998,9 +1000,9 @@ export default function ParentDashboard() {
                                     {linkedGame && (
                                       <Link
                                         to={`/kid/games/${linkedGame.id}`}
-                                        className="px-3 py-1.5 rounded-xl glass-pill hover:bg-white text-xs font-bold text-sky-700 no-underline flex items-center gap-1"
+                                        className="px-3 py-1.5 rounded-xl glass-pill hover:bg-white text-xs font-bold text-sky-700 no-underline flex items-center gap-1.5"
                                       >
-                                        <span>{linkedGame.icon}</span>
+                                        <QuestGlyph gameId={linkedGame.id} size="sm" framed={false} className="!w-4 !h-4" />
                                         <span>Play</span>
                                       </Link>
                                     )}
@@ -1055,7 +1057,7 @@ export default function ParentDashboard() {
                               }`}
                             >
                               <div className="flex items-center gap-3 min-w-0">
-                                <span className="text-2xl">{g?.icon || '🎮'}</span>
+                                <QuestGlyph gameId={asg.game_id} size="sm" />
                                 <div className="min-w-0">
                                   <div className="font-[var(--font-display)] font-bold text-sm text-slate-900 truncate">
                                     {g?.name || asg.game_id}
